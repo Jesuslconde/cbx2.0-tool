@@ -32,6 +32,29 @@ Cada JSON sigue el esquema de página de CBXY v0.1.0:
 }
 ```
 
+## Versión
+
+La versión actual es **0.1.0**. El proyecto usa versionado semántico
+(`MAYOR.MENOR.PARCHE`) y mantiene el historial en [CHANGELOG.md](CHANGELOG.md).
+
+```bash
+python chika_cbxy.py --version
+python cbxy_editor.py --version
+```
+
+La versión vive en dos sitios que deben coincidir:
+
+- `version` de `pyproject.toml`, que usa el empaquetado.
+- `__version__` de `chika_cbxy.py`, que exponen la CLI y el editor.
+
+Para publicar una versión: actualiza ambos valores, añade la entrada al
+`CHANGELOG.md`, haz commit y crea una etiqueta anotada:
+
+```bash
+git tag -a v0.1.0 -m "chika-cbxy-tool 0.1.0"
+git push origin master --tags
+```
+
 ## Requisitos
 
 - Python 3.10+

@@ -77,6 +77,13 @@ except ImportError:  # pragma: no cover - alternative LiteRT/TFLite runtimes
 
 
 # ---------------------------------------------------------------------------
+# Version
+# ---------------------------------------------------------------------------
+
+__version__ = "0.1.0"
+
+
+# ---------------------------------------------------------------------------
 # Shared Chika constants
 # ---------------------------------------------------------------------------
 
@@ -1385,6 +1392,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "  python chika_cbxy.py comic.pdf\n"
             "  python chika_cbxy.py comics/ --in-place --overwrite\n"
         ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument("inputs", nargs="+", help="CBZ/CBR/PDF files or directories")
     parser.add_argument(

@@ -99,6 +99,7 @@ const els = {
   btnMoveUp: $('btnMoveUp'),
   btnMoveDown: $('btnMoveDown'),
   outputInfo: $('outputInfo'),
+  appVersion: $('appVersion'),
   toast: $('toast'),
   detectOverlay: $('detectOverlay'),
   detectDetail: $('detectDetail'),
@@ -383,6 +384,10 @@ async function applySession(session, pageIndex = 0) {
 
   updateFileInfo();
   updateOutputInfo();
+  if (els.appVersion && session.version) {
+    els.appVersion.textContent = `v${session.version}`;
+    els.appVersion.title = 'Versión de chika-cbxy-tool';
+  }
   populatePageSelect();
   updatePageChrome();
   updateSaveState();

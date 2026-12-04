@@ -863,6 +863,13 @@ button:disabled {
   font-size: 9.5px;
 }
 
+.app-version {
+  margin: 5px 0 0;
+  color: #5e687c;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ------------------------------------------------------------------ */
 /* Buttons                                                            */
 /* ------------------------------------------------------------------ */

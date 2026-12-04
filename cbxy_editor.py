@@ -66,6 +66,7 @@ from chika_cbxy import (
     ComicArchive,
     Panel,
     PanelPipeline,
+    __version__,
     _downsample_for_chika,
     _page_document,
     cbxy_entry_name,
@@ -1195,6 +1196,7 @@ class EditorApp:
         if session is not None:
             payload = session.session_payload()
             payload["browseRoot"] = browse_root
+            payload["version"] = __version__
             return payload
         can_detect = self.can_detect()
         return {
@@ -1210,6 +1212,7 @@ class EditorApp:
             "model": str(self.model_path) if can_detect else None,
             "detection": None,
             "browseRoot": browse_root,
+            "version": __version__,
         }
 
     def can_detect(self) -> bool:
@@ -1813,7 +1816,7 @@ class EditorApp:
 
 class EditorRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "CBXYEditor/1.0"
+    server_version = f"CBXYEditor/{__version__}"
 
     @property
     def app(self) -> EditorApp:
@@ -2208,6 +2211,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    parser.add_argument(
         "comic",
         nargs="?",
         type=Path,
@@ -2356,7 +2364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    print(f"Editor CBXY: {url}", flush=True)
+    print(f"Editor CBXY v{__version__}: {url}", flush=True)
     initial_session = app.session
     if initial_session is not None:
         print(f"  Origen: {initial_session.source_path}", flush=True)
