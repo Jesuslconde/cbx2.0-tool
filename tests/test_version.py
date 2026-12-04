@@ -8,8 +8,8 @@ import re
 import unittest
 from pathlib import Path
 
-import cbxy_editor
-import chika_cbxy
+import cbx2_editor
+import cbx2_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
@@ -17,24 +17,24 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
 class VersionTest(unittest.TestCase):
     def test_version_is_semver(self) -> None:
-        self.assertRegex(chika_cbxy.__version__, SEMVER)
+        self.assertRegex(cbx2_tool.__version__, SEMVER)
 
     def test_pyproject_version_matches_module_version(self) -> None:
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
         self.assertIsNotNone(match)
-        self.assertEqual(chika_cbxy.__version__, match.group(1))
+        self.assertEqual(cbx2_tool.__version__, match.group(1))
 
     def test_editor_uses_the_same_version(self) -> None:
-        self.assertEqual(chika_cbxy.__version__, cbxy_editor.__version__)
-        app = cbxy_editor.EditorApp(None, None, model_path=None)
+        self.assertEqual(cbx2_tool.__version__, cbx2_editor.__version__)
+        app = cbx2_editor.EditorApp(None, None, model_path=None)
         try:
-            self.assertEqual(chika_cbxy.__version__, app.session_payload()["version"])
+            self.assertEqual(cbx2_tool.__version__, app.session_payload()["version"])
         finally:
             app.close()
 
     def test_cli_version_flag(self) -> None:
-        for module in (chika_cbxy, cbxy_editor):
+        for module in (cbx2_tool, cbx2_editor):
             output = io.StringIO()
             with contextlib.redirect_stdout(output), self.assertRaises(
                 SystemExit

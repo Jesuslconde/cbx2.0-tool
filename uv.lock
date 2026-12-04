@@ -61,7 +61,7 @@ wheels = [
 ]
 
 [[package]]
-name = "chika-cbxy-tool"
+name = "cbx2.0-tool"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

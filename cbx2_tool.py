@@ -10,27 +10,29 @@
 # ]
 # ///
 """
-Generate embedded CBXY panel metadata for Chika.
+Generate embedded CBXY panel metadata.
 
 This tool uses the same TFLite model as Chika
 (`manga_panel_detector_int8.tflite`) and ports Chika's detection post-processing
 (YOLO decode + suppression, gap filling, reading order, merge/divide planning).
 
-Output layout expected by Chika:
+The output follows the CBXY Embedded Format Specification v0.2.0:
+https://github.com/Jesuslconde/cbxy-embedded/blob/main/spec/v0.2.0.md
 
     comic.cbz
     ├── page-001.jpg
     └── cbxy/
         └── page-001.json
 
-The exported boxes are Chika's final zoom regions WITHOUT the reader's visual
-breathing margin. Chika adds that margin when it consumes the metadata.
+The exported boxes are the final regions produced by the detection pipeline,
+WITHOUT the reader's visual breathing margin. That margin is a presentation
+choice of each reader and is not part of the CBXY specification.
 
 Usage:
-    python chika_cbxy.py comic.cbz
-    python chika_cbxy.py comic.cbr --rtl
-    python chika_cbxy.py comic.pdf
-    python chika_cbxy.py comics/ --in-place
+    python cbx2_tool.py comic.cbz
+    python cbx2_tool.py comic.cbr --rtl
+    python cbx2_tool.py comic.pdf
+    python cbx2_tool.py comics/ --in-place
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 try:
     import numpy as np
@@ -56,7 +58,7 @@ except ImportError as exc:  # pragma: no cover - exercised only without deps
         "Missing dependencies. Install them with:\n"
         "  pip install -r requirements.txt\n"
         "or run this file with uv:\n"
-        "  uv run chika_cbxy.py comic.cbz\n"
+        "  uv run cbx2_tool.py comic.cbz\n"
     )
     raise SystemExit(2) from exc
 
@@ -84,7 +86,7 @@ __version__ = "0.1.0"
 
 
 # ---------------------------------------------------------------------------
-# Shared Chika constants
+# Shared model constants
 # ---------------------------------------------------------------------------
 
 MODEL_INPUT_SIZE = 640
@@ -97,6 +99,14 @@ TEXT_CLASS = 1
 
 IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"}
 METADATA_DIR = "cbxy/"
+
+# Pillow warns at ~89 MP and aborts at ~179 MP because huge images can be
+# decompression bombs. Comic scans are trusted local files, and a 2x upscaled
+# page (e.g. 5000x7000 -> 10000x14000) easily exceeds both limits. Raise the
+# ceiling so valid pages are neither noisy nor rejected, while keeping a bound
+# for unexpectedly huge files.
+MAX_IMAGE_PIXELS = 256_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +238,7 @@ def _to_panels(
     return result
 
 
-class ChikaDetector:
+class MangaPanelDetector:
     """Runs the Chika TFLite model and decodes panels/bubbles like the app."""
 
     def __init__(self, model_path: Path, num_threads: int = 4):
@@ -1146,7 +1156,7 @@ class ComicArchive:
         return sorted(names, key=natural_key)
 
 
-def _downsample_for_chika(image: Image.Image, max_dimension: int) -> Image.Image:
+def _downsample_for_inference(image: Image.Image, max_dimension: int) -> Image.Image:
     """Mirror PageLoader's power-of-two long-edge limit (default 2560)."""
     if max_dimension <= 0:
         return image
@@ -1170,6 +1180,7 @@ def _page_document(
     width: int,
     height: int,
     panels: Sequence[Panel],
+    reading_direction: str | None = None,
 ) -> str:
     def rounded(value: float) -> float:
         return round(float(value), 6)
@@ -1189,25 +1200,22 @@ def _page_document(
             }
         )
 
-    return (
-        json.dumps(
-            {
-                "page": normalize_path(page_name),
-                "width": int(width),
-                "height": int(height),
-                "panels": panel_docs,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n"
-    )
+    document: dict[str, Any] = {
+        "page": normalize_path(page_name),
+        "width": int(width),
+        "height": int(height),
+        "panels": panel_docs,
+    }
+    if reading_direction in {"ltr", "rtl", "ttb"}:
+        document["readingDirection"] = reading_direction
+
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
 def process_comic(
     path: Path,
     output: Path,
-    detector: ChikaDetector,
+    detector: MangaPanelDetector,
     right_to_left: bool,
     max_dimension: int,
     overwrite: bool,
@@ -1220,7 +1228,7 @@ def process_comic(
 
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=".chika-cbxy-", suffix=".tmp", dir=str(output.parent)
+        prefix=".cbx2-tool-", suffix=".tmp", dir=str(output.parent)
     )
     os.close(tmp_fd)
     tmp_path = Path(tmp_name)
@@ -1251,7 +1259,7 @@ def process_comic(
                     image.load()
                     image = image.convert("RGB")
                     original_size = image.size
-                    detection_image = _downsample_for_chika(image, max_dimension)
+                    detection_image = _downsample_for_inference(image, max_dimension)
 
                     result = detector.detect(detection_image)
                     regions = PanelPipeline.regions(
@@ -1266,6 +1274,7 @@ def process_comic(
                         original_size[0],
                         original_size[1],
                         regions,
+                        "rtl" if right_to_left else "ltr",
                     )
                     processed += 1
                     if not quiet:
@@ -1334,7 +1343,7 @@ def process_comic(
 
 
 def default_model_path() -> Path | None:
-    env = os.environ.get("CHIKA_MODEL")
+    env = os.environ.get("CBX2_MODEL")
     here = Path(__file__).resolve().parent
     candidates = [
         Path(env) if env else None,
@@ -1382,15 +1391,15 @@ def output_path_for(path: Path, args: argparse.Namespace) -> Path:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate embedded CBXY panel metadata for Chika comics.",
+        description="Generate embedded CBXY v0.2.0 panel metadata for comic archives.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  python chika_cbxy.py comic.cbz\n"
-            "  python chika_cbxy.py comic.cbz --in-place\n"
-            "  python chika_cbxy.py comic.cbr --rtl\n"
-            "  python chika_cbxy.py comic.pdf\n"
-            "  python chika_cbxy.py comics/ --in-place --overwrite\n"
+            "  python cbx2_tool.py comic.cbz\n"
+            "  python cbx2_tool.py comic.cbz --in-place\n"
+            "  python cbx2_tool.py comic.cbr --rtl\n"
+            "  python cbx2_tool.py comic.pdf\n"
+            "  python cbx2_tool.py comics/ --in-place --overwrite\n"
         ),
     )
     parser.add_argument(
@@ -1449,7 +1458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if model_path is None or not Path(model_path).is_file():
         print(
             "Could not find manga_panel_detector_int8.tflite.\n"
-            "Pass --model /path/to/manga_panel_detector_int8.tflite or set CHIKA_MODEL.",
+            "Pass --model /path/to/manga_panel_detector_int8.tflite or set CBX2_MODEL.",
             file=sys.stderr,
         )
         return 2
@@ -1463,7 +1472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        detector = ChikaDetector(Path(model_path), num_threads=args.threads)
+        detector = MangaPanelDetector(Path(model_path), num_threads=args.threads)
     except Exception as exc:
         print(f"Could not load model {model_path}: {exc}", file=sys.stderr)
         return 2

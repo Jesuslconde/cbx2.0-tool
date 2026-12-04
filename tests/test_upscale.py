@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from chika_upscale import (
+from cbx2_upscale import (
     UpscaleConfig,
     UpscaleError,
     _model_scales,
@@ -67,6 +67,13 @@ def fake_run_ai(binary, models_dir, model_name, input_dir, output_dir, cancel):
                 (image.width * 2, image.height * 2), Image.Resampling.LANCZOS
             )
             image.save(Path(output_dir) / f"{source.stem}.png", format="PNG")
+
+
+class PillowLimitsTest(unittest.TestCase):
+    def test_limit_covers_two_times_upscaled_pages(self) -> None:
+        # A 5000x7000 page becomes 10000x14000 (140 MP) after the native 2x
+        # pass, well above Pillow's default 89 MP warning threshold.
+        self.assertGreaterEqual(Image.MAX_IMAGE_PIXELS or 0, 140_000_000)
 
 
 class ModelDiscoveryTest(unittest.TestCase):
@@ -153,7 +160,7 @@ class UpscaleComicTest(unittest.TestCase):
                 overwrite=True,
             ).normalized()
 
-            with patch("chika_upscale._run_ai", side_effect=fake_run_ai):
+            with patch("cbx2_upscale._run_ai", side_effect=fake_run_ai):
                 pages = upscale_comic(source, output, config, info)
 
             self.assertEqual(pages, 2)

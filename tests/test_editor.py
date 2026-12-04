@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from cbxy_editor import (
+from cbx2_editor import (
     EditorApp,
     EditorError,
     EditorRequestHandler,
@@ -27,7 +27,7 @@ from cbxy_editor import (
     load_assets,
     normalize_panels,
 )
-from chika_cbxy import DetectResult, Panel
+from cbx2_tool import DetectResult, Panel
 
 
 def image_bytes(size: tuple[int, int] = (400, 600)) -> bytes:
@@ -205,10 +205,23 @@ class EditorSessionTest(unittest.TestCase):
 
         self.assertEqual(panels, document["panels"])
         self.assertEqual("page-001.png", document["page"])
+        self.assertEqual("ltr", document["readingDirection"])
 
         exported = session.get_page(0)
         self.assertEqual((600, 900), (exported["width"], exported["height"]))
         self.assertEqual(panels, exported["panels"])
+
+    def test_rtl_session_writes_rtl_reading_direction(self) -> None:
+        output = self.root / "rtl.cbz"
+        session = EditorSession(
+            self.comic, output, model_path=None, rtl=True
+        )
+        self.sessions.append(session)
+        session.update_page(0, [{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}])
+        session.save()
+        with zipfile.ZipFile(output) as archive:
+            document = json.loads(archive.read("cbxy/page-001.json"))
+        self.assertEqual("rtl", document["readingDirection"])
 
     def test_update_and_save_writes_new_metadata(self) -> None:
         session = self.open_session()
@@ -459,7 +472,7 @@ class EditorAppTest(unittest.TestCase):
             [Panel(0.05, 0.05, 0.95, 0.45), Panel(0.05, 0.55, 0.95, 0.95)],
             [],
         )
-        with patch("cbxy_editor.ChikaDetector") as detector_class:
+        with patch("cbx2_editor.MangaPanelDetector") as detector_class:
             detector_class.return_value.detect.return_value = result
             app = EditorApp(detect_comic, None, model_path=model)
             self.apps.append(app)
@@ -486,7 +499,7 @@ class EditorAppTest(unittest.TestCase):
     def test_opening_comic_with_metadata_skips_ml_detection(self) -> None:
         model = self.root / "fake.tflite"
         model.write_bytes(b"model")
-        with patch("cbxy_editor.ChikaDetector") as detector_class:
+        with patch("cbx2_editor.MangaPanelDetector") as detector_class:
             app = EditorApp(self.comic_one, None, model_path=model)
             self.apps.append(app)
             snapshot = app.detection_status()["detection"]
@@ -513,7 +526,7 @@ class EditorAppTest(unittest.TestCase):
             / "bookdrop"
         )
         target.mkdir(parents=True)
-        with patch("cbxy_editor._gvfs_root", return_value=mount_root):
+        with patch("cbx2_editor._gvfs_root", return_value=mount_root):
             resolved = app._resolve_path(
                 "smb://omv.local/appdata/grimmory/bookdrop/"
             )
@@ -533,7 +546,7 @@ class EditorAppTest(unittest.TestCase):
             / "bookdrop"
         )
         target_dir.mkdir(parents=True)
-        with patch("cbxy_editor._gvfs_root", return_value=mount_root):
+        with patch("cbx2_editor._gvfs_root", return_value=mount_root):
             result = app.save(
                 "smb://omv.local/appdata/grimmory/bookdrop/export.cbz",
                 force=True,
@@ -595,8 +608,8 @@ class EditorAppTest(unittest.TestCase):
         app = EditorApp(None, None, model_path=model)
         self.apps.append(app)
 
-        with patch("cbxy_editor.ChikaDetector"), patch(
-            "cbxy_editor.process_comic", return_value=2
+        with patch("cbx2_editor.MangaPanelDetector"), patch(
+            "cbx2_editor.process_comic", return_value=2
         ) as process:
             started = app.start_batch(str(self.root), in_place=False)
             self.assertEqual(2, started["total"])

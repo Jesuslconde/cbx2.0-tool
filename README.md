@@ -1,14 +1,14 @@
-# chika-cbxy-tool
+# cbx2.0-tool
 
-Herramienta independiente para generar metadatos **CBXY** dentro de cómics `.cbz`/`.cbr` usando
-**el mismo modelo TFLite que Chika** (`manga_panel_detector_int8.tflite`) y el mismo
-post-procesado de paneles (decodificación YOLO, relleno de huecos, orden de lectura y
-merge/divide).
+Herramienta independiente para generar metadatos **CBXY** embebidos en cómics
+`.cbz`/`.cbr` y para convertir `.cbr`/`.pdf` a `.cbz`. Usa el mismo modelo TFLite
+que Chika (`manga_panel_detector_int8.tflite`) y su mismo post-procesado de paneles
+(decodificación YOLO, relleno de huecos, orden de lectura y merge/divide).
 
-También puede abrir un `.pdf`, rasterizar sus páginas y exportarlo como `.cbz` tanto desde
-la CLI como desde el editor visual.
+El formato de salida no lo define una aplicación concreta: sigue la
+**[CBXY Embedded Format Specification v0.2.0](https://github.com/Jesuslconde/cbxy-embedded/blob/main/spec/v0.2.0.md)**.
 
-El resultado se incrusta en el propio cómic con la estructura que lee Chika:
+El resultado se incrusta en el propio cómic siguiendo esa especificación:
 
 ```text
 comic.cbz
@@ -19,13 +19,17 @@ comic.cbz
     └── page-002.json
 ```
 
-Cada JSON sigue el esquema de página de CBXY v0.1.0:
+Cada JSON es un documento de página CBXY v0.2.0. Las coordenadas son fracciones
+normalizadas `[0, 1]` respecto a la imagen, el orden del array `panels` es el orden
+de lectura autoritativo y `readingDirection` (`ltr`, `rtl` o `ttb`) es un campo
+opcional que declara la dirección:
 
 ```json
 {
   "page": "page-001.jpg",
   "width": 1680,
   "height": 2583,
+  "readingDirection": "ltr",
   "panels": [
     { "x": 0.035, "y": 0.058, "w": 0.388, "h": 0.286 }
   ]
@@ -38,20 +42,20 @@ La versión actual es **0.1.0**. El proyecto usa versionado semántico
 (`MAYOR.MENOR.PARCHE`) y mantiene el historial en [CHANGELOG.md](CHANGELOG.md).
 
 ```bash
-python chika_cbxy.py --version
-python cbxy_editor.py --version
+python cbx2_tool.py --version
+python cbx2_editor.py --version
 ```
 
 La versión vive en dos sitios que deben coincidir:
 
 - `version` de `pyproject.toml`, que usa el empaquetado.
-- `__version__` de `chika_cbxy.py`, que exponen la CLI y el editor.
+- `__version__` de `cbx2_tool.py`, que exponen la CLI y el editor.
 
 Para publicar una versión: actualiza ambos valores, añade la entrada al
 `CHANGELOG.md`, haz commit y crea una etiqueta anotada:
 
 ```bash
-git tag -a v0.1.0 -m "chika-cbxy-tool 0.1.0"
+git tag -a v0.1.0 -m "cbx2.0-tool 0.1.0"
 git push origin master --tags
 ```
 
@@ -67,54 +71,54 @@ git push origin master --tags
   elegir su carpeta o descargarlo).
 - Un navegador moderno para el editor visual.
 
-También puedes usar otro modelo con `--model` o la variable `CHIKA_MODEL`.
+También puedes usar otro modelo con `--model` o la variable `CBX2_MODEL`.
 
 ## Instalación
 
 Con `uv` (recomendado):
 
 ```bash
-cd chika-cbxy-tool
-uv run chika_cbxy.py --help
+cd cbx2.0-tool
+uv run cbx2_tool.py --help
 ```
 
 Con `pip`:
 
 ```bash
-cd chika-cbxy-tool
+cd cbx2.0-tool
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
-python chika_cbxy.py --help
+python cbx2_tool.py --help
 ```
 
 También puedes instalarlo como comando:
 
 ```bash
 pip install -e .
-chika-cbxy --help
+cbx2.0-tool --help
 ```
 
 ## Uso
 
 ```bash
 # CBZ: genera comic.cbxy.cbz (no toca el original)
-python chika_cbxy.py comic.cbz
+python cbx2_tool.py comic.cbz
 
 # CBZ: actualiza el archivo original de forma atómica
-python chika_cbxy.py comic.cbz --in-place
+python cbx2_tool.py comic.cbz --in-place
 
 # CBR: lee el RAR y genera un CBZ con los metadatos
-python chika_cbxy.py comic.cbr
+python cbx2_tool.py comic.cbr
 
 # PDF: rasteriza las páginas y genera un CBZ con los metadatos
-python chika_cbxy.py comic.pdf
+python cbx2_tool.py comic.pdf
 
 # Cómic manga / lectura derecha-izquierda
-python chika_cbxy.py comic.cbz --rtl
+python cbx2_tool.py comic.cbz --rtl
 
 # Procesar una carpeta entera
-python chika_cbxy.py comics/ --in-place --overwrite
+python cbx2_tool.py comics/ --in-place --overwrite
 ```
 
 ### Opciones principales
@@ -132,7 +136,7 @@ python chika_cbxy.py comics/ --in-place --overwrite
 
 ## Editor visual
 
-`cbxy_editor.py` abre el cómic en una pequeña aplicación web local para corregir
+`cbx2_editor.py` abre el cómic en una pequeña aplicación web local para corregir
 los paneles que ha detectado el modelo. A la izquierda se muestra la página con
 los paneles y sus puntos de referencia; a la derecha, la lista de paneles con sus
 valores normalizados (`x`, `y`, `w`, `h`) y sus equivalentes en píxeles.
@@ -145,19 +149,19 @@ generados como borradores listos para revisar y guardar.
 
 ```bash
 # Abre el editor sin cómic: usa el explorador para cargar uno
-uv run cbxy_editor.py
+uv run cbx2_editor.py
 
 # Abre directamente un cómic (y guarda en comic.edited.cbz)
-uv run cbxy_editor.py comic.cbz
+uv run cbx2_editor.py comic.cbz
 
 # Abre un PDF y expórtalo como CBZ
-uv run cbxy_editor.py comic.pdf --output comic.cbz
+uv run cbx2_editor.py comic.pdf --output comic.cbz
 
 # Guardar sobre el CBZ original (un CBR se convierte a CBZ)
-uv run cbxy_editor.py comic.cbz --in-place
+uv run cbx2_editor.py comic.cbz --in-place
 
 # Elegir salida, puerto o no abrir el navegador automáticamente
-uv run cbxy_editor.py comic.cbz --output corregido.cbz --port 9000 --no-browser
+uv run cbx2_editor.py comic.cbz --output corregido.cbz --port 9000 --no-browser
 ```
 
 `--output` y `--in-place` solo se pueden usar indicando un cómic al arrancar. Si
@@ -167,7 +171,7 @@ También funciona instalado como comando:
 
 ```bash
 pip install -e .
-chika-cbxy-edit comic.cbz
+cbx2.0-tool-edit comic.cbz
 ```
 
 ### Flujo de trabajo
@@ -185,7 +189,8 @@ chika-cbxy-edit comic.cbz
    del pie de la lista para cambiar su orden de lectura. En cada tarjeta, `⧉`
    duplica, `×` borra y `✎` vuelve a dibujar el panel.
 5. Pulsa **Guardar** (o `Ctrl+S`). Los cambios se escriben de forma atómica en
-   un CBZ con la misma estructura `cbxy/*.json` que consume Chika.
+   un CBZ con la estructura `cbxy/*.json` definida por la especificación CBXY
+   v0.2.0.
 
 ### Orden de lectura (manga)
 
@@ -245,12 +250,12 @@ opción:
    SHA-256 (Linux) y se prepara automáticamente.
 
 También puedes arrancar el editor con `--upscale-model-dir RUTA` o definir la
-variable `CHIKA_UPSCALE_DIR`. Si no se indica nada, se buscan estas ubicaciones:
+variable `CBX2_UPSCALE_DIR`. Si no se indica nada, se buscan estas ubicaciones:
 
 ```text
-$CHIKA_UPSCALE_DIR
+$CBX2_UPSCALE_DIR
 ~/.local/opt/upscale-tools
-~/chika-upscale-models
+~/cbx2-upscale-models
 models/upscale        (dentro del proyecto)
 ```
 
@@ -322,12 +327,17 @@ rutas seleccionadas, así que no lo expongas a una red no confiable con
 - Se procesan todas las imágenes del cómic. Las páginas que ya tienen metadatos
   CBXY se conservan sin volver a detectarlas. Las páginas que fallen se omiten y
   conservan sus metadatos anteriores si ya existían.
-- Los paneles exportados son **las regiones finales de Chika sin el margen visual del lector**.
-  Chika vuelve a añadir ese margen al consumir el CBXY.
-- El orden del array `panels` es el orden de lectura calculado por Chika. Al consumir CBXY, Chika
-  respeta ese orden y no lo reordena al cambiar LTR/RTL; usa `--rtl` al generar metadatos de manga.
-- Si el modelo no detecta nada en una página, se aplica el mismo fallback de Chika: dividir la
-  página completa en regiones legibles.
+- Los paneles exportados son las regiones finales del pipeline de detección de
+  Chika, **sin el margen visual del lector**. Ese margen es una decisión de
+  presentación de cada aplicación y queda fuera de la especificación CBXY.
+- El orden del array `panels` es el orden de lectura calculado por el detector.
+  La especificación exige consumirlo tal cual, sin reordenarlo; `readingDirection`
+  (`ltr` o `rtl`) queda como pista de presentación. Usa `--rtl` al generar
+  metadatos de manga.
+- Cada documento de página incluye `readingDirection` con la dirección usada al
+  generar los metadatos (`ltr` por defecto, `rtl` con `--rtl` o manga).
+- Si el modelo no detecta nada en una página, se aplica el mismo fallback que la
+  app de referencia de Chika: dividir la página completa en regiones legibles.
 - Se conservan las demás entradas del archivo (páginas y archivos auxiliares). Las entradas
   `cbxy/*.json` de las páginas reprocesadas se reemplazan.
 - La escritura es atómica mediante un archivo temporal.

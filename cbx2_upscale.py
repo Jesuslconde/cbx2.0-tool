@@ -36,7 +36,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image, ImageFilter
 
-from chika_cbxy import (
+from cbx2_tool import (
     ComicArchive,
     is_image_entry,
     is_metadata_entry,
@@ -48,7 +48,7 @@ from chika_cbxy import (
 # Model discovery / download
 # ---------------------------------------------------------------------------
 
-UPSCALE_ENV = "CHIKA_UPSCALE_DIR"
+UPSCALE_ENV = "CBX2_UPSCALE_DIR"
 BINARY_NAMES = ("realesrgan-ncnn-vulkan", "realesrgan-ncnn-vulkan.exe")
 DEFAULT_MODEL = "realesr-animevideov3"
 NATIVE_SCALE = 2
@@ -109,13 +109,13 @@ def default_model_dir() -> Path:
     candidates = [
         Path(env).expanduser() if env else None,
         Path.home() / ".local" / "opt" / "upscale-tools",
-        Path.home() / "chika-upscale-models",
+        Path.home() / "cbx2-upscale-models",
         Path(__file__).resolve().parent / "models" / "upscale",
     ]
     for candidate in candidates:
         if candidate is not None and inspect_model_dir(candidate)["ok"]:
             return candidate.resolve(strict=False)
-    return Path.home() / "chika-upscale-models"
+    return Path.home() / "cbx2-upscale-models"
 
 
 def _find_binary(base: Path) -> Path | None:
@@ -217,7 +217,7 @@ def inspect_model_dir(raw: str | Path | None = None) -> dict[str, Any]:
         "machine": platform.machine(),
         "downloadSupported": download_supported(),
         "releaseAsset": (release_info() or {}).get("asset"),
-        "suggestedDir": str(Path.home() / "chika-upscale-models"),
+        "suggestedDir": str(Path.home() / "cbx2-upscale-models"),
         "error": error,
     }
 
@@ -271,7 +271,7 @@ def download_release(
 
     request = urllib.request.Request(
         str(info["url"]),
-        headers={"User-Agent": "chika-cbxy-tool"},
+        headers={"User-Agent": "cbx2.0-tool"},
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -331,7 +331,7 @@ class ModelDownloadJob:
 
     def start(self) -> None:
         thread = threading.Thread(
-            target=self.run, name="chika-upscale-download", daemon=True
+            target=self.run, name="cbx2-upscale-download", daemon=True
         )
         self.thread = thread
         thread.start()
@@ -565,13 +565,13 @@ def upscale_comic(
     output.parent.mkdir(parents=True, exist_ok=True)
 
     tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=".chika-upscale-", suffix=".tmp", dir=str(output.parent)
+        prefix=".cbx2-upscale-", suffix=".tmp", dir=str(output.parent)
     )
     os.close(tmp_fd)
     tmp_path = Path(tmp_name)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="chika-upscale-") as work:
+        with tempfile.TemporaryDirectory(prefix="cbx2-upscale-") as work:
             work_dir = Path(work)
             input_dir = work_dir / "in"
             ai_dir = work_dir / "ai"
@@ -590,7 +590,7 @@ def upscale_comic(
                     if not archive.info_is_dir(info)
                 }
 
-                # 1) Extract every page in the order Chika will read it.
+                # 1) Extract every page in comic page order.
                 stems: list[str] = []
                 for index, name in enumerate(pages, start=1):
                     payload = archive.read(info_by_name[name])
@@ -758,7 +758,7 @@ class UpscaleJob:
 
     def start(self) -> None:
         thread = threading.Thread(
-            target=self.run, name=f"chika-upscale-{self.id}", daemon=True
+            target=self.run, name=f"cbx2-upscale-{self.id}", daemon=True
         )
         self.thread = thread
         thread.start()

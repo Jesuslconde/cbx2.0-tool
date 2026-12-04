@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "chika-cbxy-tool"
+name = "cbx2.0-tool"
 version = "0.1.0"
-description = "Generate embedded CBXY panel metadata for Chika comics using Chika's TFLite model."
+description = "Generate embedded CBXY v0.2.0 panel metadata and convert comics to CBZ."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -17,12 +17,12 @@ dependencies = [
 ]
 
 [project.scripts]
-chika-cbxy = "chika_cbxy:main"
-chika-cbxy-edit = "cbxy_editor:main"
+"cbx2.0-tool" = "cbx2_tool:main"
+"cbx2.0-tool-edit" = "cbx2_editor:main"
 
 [tool.setuptools]
-py-modules = ["chika_cbxy", "cbxy_editor", "chika_upscale"]
-packages = ["cbxy_editor_web"]
+py-modules = ["cbx2_tool", "cbx2_editor", "cbx2_upscale"]
+packages = ["cbx2_editor_web"]
 
 [tool.setuptools.package-data]
-cbxy_editor_web = ["*.html", "*.css", "*.js"]
+cbx2_editor_web = ["*.html", "*.css", "*.js"]

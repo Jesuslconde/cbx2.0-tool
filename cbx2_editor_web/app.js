@@ -386,7 +386,7 @@ async function applySession(session, pageIndex = 0) {
   updateOutputInfo();
   if (els.appVersion && session.version) {
     els.appVersion.textContent = `v${session.version}`;
-    els.appVersion.title = 'Versión de chika-cbxy-tool';
+    els.appVersion.title = 'Versión de cbx2.0-tool';
   }
   populatePageSelect();
   updatePageChrome();

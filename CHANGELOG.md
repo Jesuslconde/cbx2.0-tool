@@ -11,8 +11,9 @@ Primera versión pública.
 
 ### Añadido
 
-- Generación de metadatos CBXY embebidos en CBZ/CBR usando el modelo TFLite de
-  Chika y su mismo post-procesado de paneles.
+- Generación de metadatos CBXY v0.2.0 embebidos en CBZ/CBR usando el modelo
+  TFLite de Chika y su mismo post-procesado de paneles.
+- `readingDirection` (`ltr`/`rtl`) en cada documento de página.
 - Conversión de CBR a CBZ y de PDF a CBZ, rasterizando las páginas del PDF.
 - Editor visual local para revisar, dibujar, mover y reordenar paneles.
 - Detección automática de paneles en segundo plano al abrir un cómic.
@@ -22,6 +23,6 @@ Primera versión pública.
   modificadas del archivo original.
 - Explorador de archivos con soporte de rutas locales, `file://` y `smb://`.
 - Reescalado opcional de páginas con Real-ESRGAN NCNN y blend con Lanczos.
-- Comandos `chika-cbxy` y `chika-cbxy-edit`, y opción `--version` en ambos.
+- Comandos `cbx2.0-tool` y `cbx2.0-tool-edit`, y opción `--version` en ambos.
 
 [0.1.0]: https://github.com/Jesuslconde/cbx2.0-tool/releases/tag/v0.1.0

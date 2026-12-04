@@ -7,17 +7,19 @@ cannot silently drift from the app's behaviour.
 
 from __future__ import annotations
 
+import json
 import unittest
 from argparse import Namespace
 from pathlib import Path
 
-from chika_cbxy import (
+from cbx2_tool import (
     Panel,
     PanelGapFiller,
     PanelOrdering,
     PanelPipeline,
     PanelPlanner,
     PlannerConfig,
+    _page_document,
     cbxy_entry_name,
     is_image_entry,
     is_metadata_entry,
@@ -281,7 +283,7 @@ class PanelPipelineTest(unittest.TestCase):
 
     def test_metadata_regions_are_not_padded(self) -> None:
         # Four quadrants cover the page, so gap filling adds nothing and the planner keeps them.
-        # The tool must emit these boxes unchanged; Chika adds its own margin when reading.
+        # The tool must emit these boxes unchanged; presentation margins are reader-specific.
         panels = [
             Panel(0.0, 0.0, 0.5, 0.5),
             Panel(0.5, 0.0, 1.0, 0.5),
@@ -309,10 +311,26 @@ class ArchiveNamingTest(unittest.TestCase):
         self.assertTrue(is_image_entry("page-001.JPG"))
         self.assertFalse(is_image_entry("ComicInfo.xml"))
         self.assertFalse(is_image_entry("__MACOSX.jpg"))
-        self.assertTrue(is_image_entry("__MACOSX/page.jpg"))  # Chika filters basenames only
+        self.assertTrue(is_image_entry("__MACOSX/page.jpg"))  # filters basenames only
         self.assertTrue(is_metadata_entry("cbxy/page-001.json"))
         self.assertTrue(is_metadata_entry("cbxy\\Art\\page-001.JSON"))
         self.assertFalse(is_metadata_entry("page-001.json"))
+
+
+class PageDocumentTest(unittest.TestCase):
+    def test_writes_reading_direction(self) -> None:
+        document = json.loads(
+            _page_document("page-001.jpg", 100, 200, [Panel(0.1, 0.2, 0.4, 0.5)], "rtl")
+        )
+        self.assertEqual("page-001.jpg", document["page"])
+        self.assertEqual("rtl", document["readingDirection"])
+        self.assertEqual(
+            [{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.3}], document["panels"]
+        )
+
+    def test_omits_unknown_reading_direction(self) -> None:
+        document = json.loads(_page_document("page-001.jpg", 100, 200, [], "sideways"))
+        self.assertNotIn("readingDirection", document)
 
 
 class OutputPathTest(unittest.TestCase):
