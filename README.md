@@ -1,0 +1,344 @@
+# chika-cbxy-tool
+
+Herramienta independiente para generar metadatos **CBXY** dentro de cómics `.cbz`/`.cbr` usando
+**el mismo modelo TFLite que Chika** (`manga_panel_detector_int8.tflite`) y el mismo
+post-procesado de paneles (decodificación YOLO, relleno de huecos, orden de lectura y
+merge/divide).
+
+También puede abrir un `.pdf`, rasterizar sus páginas y exportarlo como `.cbz` tanto desde
+la CLI como desde el editor visual.
+
+El resultado se incrusta en el propio cómic con la estructura que lee Chika:
+
+```text
+comic.cbz
+├── page-001.jpg
+├── page-002.jpg
+└── cbxy/
+    ├── page-001.json
+    └── page-002.json
+```
+
+Cada JSON sigue el esquema de página de CBXY v0.1.0:
+
+```json
+{
+  "page": "page-001.jpg",
+  "width": 1680,
+  "height": 2583,
+  "panels": [
+    { "x": 0.035, "y": 0.058, "w": 0.388, "h": 0.286 }
+  ]
+}
+```
+
+## Requisitos
+
+- Python 3.10+
+- `ai-edge-litert`, `numpy`, `pillow`, `pypdfium2` y `rarfile`
+- Para `.cbr`: un backend de RAR instalado (`unrar`, `7z` o `bsdtar`). `rarfile` lo detecta solo.
+- Para `.pdf`: `pypdfium2` (se instala con las dependencias) rasteriza cada página a PNG a 144 DPI.
+- El modelo de Chika (`manga_panel_detector_int8.tflite`), incluido en `models/`.
+- Para el **reescalado**: una GPU con Vulkan y el paquete portátil
+  `realesrgan-ncnn-vulkan` (no se incluye en el repositorio; la interfaz permite
+  elegir su carpeta o descargarlo).
+- Un navegador moderno para el editor visual.
+
+También puedes usar otro modelo con `--model` o la variable `CHIKA_MODEL`.
+
+## Instalación
+
+Con `uv` (recomendado):
+
+```bash
+cd chika-cbxy-tool
+uv run chika_cbxy.py --help
+```
+
+Con `pip`:
+
+```bash
+cd chika-cbxy-tool
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+python chika_cbxy.py --help
+```
+
+También puedes instalarlo como comando:
+
+```bash
+pip install -e .
+chika-cbxy --help
+```
+
+## Uso
+
+```bash
+# CBZ: genera comic.cbxy.cbz (no toca el original)
+python chika_cbxy.py comic.cbz
+
+# CBZ: actualiza el archivo original de forma atómica
+python chika_cbxy.py comic.cbz --in-place
+
+# CBR: lee el RAR y genera un CBZ con los metadatos
+python chika_cbxy.py comic.cbr
+
+# PDF: rasteriza las páginas y genera un CBZ con los metadatos
+python chika_cbxy.py comic.pdf
+
+# Cómic manga / lectura derecha-izquierda
+python chika_cbxy.py comic.cbz --rtl
+
+# Procesar una carpeta entera
+python chika_cbxy.py comics/ --in-place --overwrite
+```
+
+### Opciones principales
+
+| Opción | Descripción |
+|---|---|
+| `--model PATH` | Ruta al `.tflite`. Por defecto usa el asset de Chika. |
+| `--rtl` | Usa el perfil de orden/merge de manga (derecha-izquierda). |
+| `--in-place` | Reemplaza el CBZ original. En CBR y PDF no es posible: escribe un `.cbz` hermano. |
+| `--output PATH` | Ruta de salida. Solo válido con una entrada. |
+| `--overwrite` | Permite reemplazar un archivo de salida existente. |
+| `--max-dimension N` | Límite del lado largo antes de inferencia (por defecto 2560, como Chika). `0` lo desactiva. |
+| `--threads N` | Hilos de TFLite (por defecto 4). |
+| `--quiet` | Sin progreso por página. |
+
+## Editor visual
+
+`cbxy_editor.py` abre el cómic en una pequeña aplicación web local para corregir
+los paneles que ha detectado el modelo. A la izquierda se muestra la página con
+los paneles y sus puntos de referencia; a la derecha, la lista de paneles con sus
+valores normalizados (`x`, `y`, `w`, `h`) y sus equivalentes en píxeles.
+
+Al abrir un cómic, el editor procesa automáticamente con el modelo solo las
+páginas que todavía no tienen metadatos CBXY; las que ya los tienen se conservan
+sin volver a detectarlas. La pantalla queda bloqueada mostrando el progreso de
+«Generando paneles…» y, al terminar, carga la vista de edición con los paneles
+generados como borradores listos para revisar y guardar.
+
+```bash
+# Abre el editor sin cómic: usa el explorador para cargar uno
+uv run cbxy_editor.py
+
+# Abre directamente un cómic (y guarda en comic.edited.cbz)
+uv run cbxy_editor.py comic.cbz
+
+# Abre un PDF y expórtalo como CBZ
+uv run cbxy_editor.py comic.pdf --output comic.cbz
+
+# Guardar sobre el CBZ original (un CBR se convierte a CBZ)
+uv run cbxy_editor.py comic.cbz --in-place
+
+# Elegir salida, puerto o no abrir el navegador automáticamente
+uv run cbxy_editor.py comic.cbz --output corregido.cbz --port 9000 --no-browser
+```
+
+`--output` y `--in-place` solo se pueden usar indicando un cómic al arrancar. Si
+arrancas sin argumentos, elige el archivo y la exportación desde el explorador.
+
+También funciona instalado como comando:
+
+```bash
+pip install -e .
+chika-cbxy-edit comic.cbz
+```
+
+### Flujo de trabajo
+
+1. Selecciona un panel en la lista de la derecha.
+2. Para redibujarlo entero, arrastra sobre la imagen o haz clic en una esquina y
+   luego en la esquina opuesta. El rectángulo se recalcula y actualiza sus
+   valores.
+3. Para mover un punto concreto, pulsa una de las cuatro esquinas (`↖ ↗ ↙ ↘`)
+   de la tarjeta del panel y haz clic en la imagen: esa esquina se coloca en la
+   posición pulsada y se recalculan `X`, `Y`, `W` y `H`. También puedes arrastrar
+   los tiradores del panel, moverlo desde su interior o editar los valores
+   directamente.
+4. Con un panel seleccionado, usa los botones globales **↑ Subir** / **↓ Bajar**
+   del pie de la lista para cambiar su orden de lectura. En cada tarjeta, `⧉`
+   duplica, `×` borra y `✎` vuelve a dibujar el panel.
+5. Pulsa **Guardar** (o `Ctrl+S`). Los cambios se escriben de forma atómica en
+   un CBZ con la misma estructura `cbxy/*.json` que consume Chika.
+
+### Orden de lectura (manga)
+
+Al abrir un cómic desde **Abrir**, el editor muestra un diálogo para elegir el
+orden de lectura: **izquierda a derecha** (cómic occidental) o **derecha a
+izquierda** (manga). La elección se aplica antes de detectar, así que el array
+`panels` queda ordenado según esa dirección. El valor por defecto de la CLI se
+puede fijar con `--rtl`.
+
+Las páginas que ya traen metadatos CBXY se conservan tal cual (no se vuelven a
+detectar), por lo que su orden no cambia; el diálogo afecta a las páginas que se
+detectan en esa apertura.
+
+### Detección por lotes
+
+La pestaña **Lote** del editor genera metadatos automáticamente para todos los
+cómics (CBZ, CBR, ZIP, RAR o PDF) que haya en una carpeta, sin abrirlos uno a uno:
+
+1. Entra en **Lote**, escribe la carpeta o usa **Examinar…**. En **Procesar
+   solo** puedes limitar el lote a CBZ/ZIP, CBR/RAR o PDF; útil cuando la carpeta
+   tiene el mismo cómic en varios formatos.
+2. Si quieres, marca **Guardar en una carpeta de salida** y elige la carpeta (se
+   crea si no existe). Se ignora si activas «Guardar sobre el original».
+3. Elige si quieres **guardar sobre el original**, **sobrescribir salidas
+   existentes** y/o usar el perfil **manga (derecha-izquierda)**. Si marcas
+   **Reescalar antes de detectar**, se muestran las opciones de reescalado y cada
+   cómic se reescala antes de detectar sus paneles.
+4. Pulsa **Iniciar detección** (o **Reescalar y detectar** si activaste el
+   reescalado). La lista muestra el progreso por cómic y los errores de cada
+   archivo; puedes detener el lote tras el cómic en curso.
+
+Sin «Guardar sobre el original» se escribe un `.cbxy.cbz` junto al CBZ y un
+`.cbz` con el mismo nombre junto al CBR o PDF, o en la carpeta de salida si la
+elegiste. El modelo se carga una sola vez para todo el lote.
+
+### Reescalado con blend (opcional)
+
+El reescalado **nunca se ejecuta automáticamente**: es una opción que se activa
+a mano en cada apartado.
+
+- **Editor**: activa la casilla **Reescalar (opcional)** de la barra lateral.
+  Aparecerán las opciones y el botón **Reescalar y detectar**. Al pulsarlo se
+  reescalan todas las páginas del cómic abierto y, al terminar, se detectan los
+  paneles sobre el resultado. Si había una detección en curso, se detiene antes.
+- **Lote**: marca **Reescalar antes de detectar**. El botón pasa a
+  **Reescalar y detectar** y, por cada cómic, primero se reescala y después se
+  detectan los paneles.
+
+En ambos casos el modelo **no se incluye en el repositorio**. Al activar la
+opción:
+
+1. **Elige la carpeta** donde esté guardado el paquete (ejecutable
+   `realesrgan-ncnn-vulkan` + carpeta `models/`) con **Examinar…**, o escribe la
+   ruta y pulsa **Comprobar**.
+2. Si no está, pulsa **Descargar modelo**: se descarga el paquete portátil
+   oficial de Real-ESRGAN (Linux/Windows x86_64) en esa carpeta, se verifica su
+   SHA-256 (Linux) y se prepara automáticamente.
+
+También puedes arrancar el editor con `--upscale-model-dir RUTA` o definir la
+variable `CHIKA_UPSCALE_DIR`. Si no se indica nada, se buscan estas ubicaciones:
+
+```text
+$CHIKA_UPSCALE_DIR
+~/.local/opt/upscale-tools
+~/chika-upscale-models
+models/upscale        (dentro del proyecto)
+```
+
+El paquete oficial incluye `realesr-animevideov3`, el único modelo con escala
+**2x nativa** que usa el blend. Por eso no se fuerza un 4x: el modelo se ejecuta
+a su escala nativa y la salida se ajusta a **1,5x** o **2x** con Lanczos.
+
+El resultado se calcula así:
+
+```text
+resultado = mezcla * IA + (1 - mezcla) * Lanczos
+```
+
+Así se recupera la nitidez del texto sin perder la textura del papel (la mezcla
+por defecto es **30 % IA / 70 % Lanczos**). Opciones disponibles:
+
+| Opción | Descripción |
+|---|---|
+| **Escala** | 1,5x (conservadora) o 2x. |
+| **Mezcla IA** | 0 % (solo Lanczos) a 100 % (solo IA). Por defecto 30 %. |
+| **Enfocar Lanczos** | `unsharp` suave sobre la capa Lanczos. |
+| **Formato** | AVIF, WebP o JPEG. |
+| **Calidad** | Calidad del codificador (1-100). |
+
+En el **Editor**, el resultado pasa a ser el cómic de trabajo (`source`), y se
+guarda en la ruta de salida del editor. En el **Lote** se respetan las opciones
+de «Guardar sobre el original» y «Sobrescribir salidas existentes». Las páginas
+se renumeran como `page-001.ext` y los metadatos `cbxy/*.json` se conservan
+actualizando su `page`, `width` y `height` a la nueva resolución (las coordenadas
+de los paneles son normalizadas, así que siguen siendo válidas).
+
+El reescalado necesita una GPU con **Vulkan** para ejecutar el modelo NCNN. La
+descarga del modelo requiere conexión a Internet; el resto del editor no.
+
+### Explorador de archivos
+
+- **Abrir**: botón superior (o **Abrir cómic…** en la pantalla inicial).
+  Permite navegar por carpetas, subir de nivel, ir a la carpeta personal, escribir
+  una ruta directamente y mostrar archivos ocultos. Solo lista CBZ, CBR, ZIP, RAR
+  y PDF; doble clic sobre un archivo lo abre.
+- **Exportar**: botón superior. Elige la carpeta de destino y el nombre del
+  archivo (`.cbz` o `.zip`). Si ya existe, pide confirmación antes de reemplazarlo.
+  Exportar sin cambios también crea una copia. Al abrir un PDF, exportar genera un
+  CBZ con cada página rasterizada a PNG (más los metadatos CBXY si has editado paneles).
+- Al abrir otro cómic con cambios pendientes, el editor avisa antes de descartarlos.
+- La barra de ruta acepta rutas absolutas y relativas a la carpeta actual,
+  además de URLs `file://` y `smb://`. Las URLs SMB se resuelven mediante GVFS:
+  si el recurso no está montado, se intenta montar automáticamente; si el sistema
+  no puede montarlo, móntalo antes desde el gestor de archivos.
+
+Otras acciones:
+
+- **Restablecer**: descarta los cambios de la página y la recarga del archivo.
+- **Añadir panel / Dibujar nuevo**: crea un panel a mano.
+- Los paneles no modificados conservan su JSON original byte a byte.
+
+Atajos: `Ctrl+O` abrir, `Ctrl+S` guardar, `Ctrl+Shift+S` exportar,
+`Ctrl+Z`/`Ctrl+Shift+Z` deshacer/rehacer, `Supr` borrar el panel seleccionado,
+`Esc` cancelar un trazado y `RePág`/`AvPág` cambiar de página. La rueda con
+`Ctrl` hace zoom.
+
+El servidor escucha solo en `127.0.0.1` por defecto y no tiene autenticación. El
+explorador puede navegar por el sistema de archivos del usuario y escribir en las
+rutas seleccionadas, así que no lo expongas a una red no confiable con
+`--host 0.0.0.0` salvo que sepas lo que haces.
+
+## Comportamiento
+
+- Se procesan todas las imágenes del cómic. Las páginas que ya tienen metadatos
+  CBXY se conservan sin volver a detectarlas. Las páginas que fallen se omiten y
+  conservan sus metadatos anteriores si ya existían.
+- Los paneles exportados son **las regiones finales de Chika sin el margen visual del lector**.
+  Chika vuelve a añadir ese margen al consumir el CBXY.
+- El orden del array `panels` es el orden de lectura calculado por Chika. Al consumir CBXY, Chika
+  respeta ese orden y no lo reordena al cambiar LTR/RTL; usa `--rtl` al generar metadatos de manga.
+- Si el modelo no detecta nada en una página, se aplica el mismo fallback de Chika: dividir la
+  página completa en regiones legibles.
+- Se conservan las demás entradas del archivo (páginas y archivos auxiliares). Las entradas
+  `cbxy/*.json` de las páginas reprocesadas se reemplazan.
+- La escritura es atómica mediante un archivo temporal.
+
+## Tests
+
+Los tests portan los casos de `chika/shared/src/commonTest` para comprobar que el orden, el
+relleno de huecos y el planner no divergen de la app. También cubren el editor: apertura,
+explorador de archivos, exportación, sobrescritura y guardado in-place.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+## Limitaciones
+
+- No se puede escribir dentro de un RAR/CBR ni de un PDF: el contenedor de salida es
+  siempre CBZ. Por defecto se escribe `comic.cbz` al lado de `comic.cbr` o `comic.pdf`
+  (mismo nombre, distinta extensión).
+- Los PDF se rasterizan a PNG a 144 DPI (escala 2×). El texto deja de ser vectorial y el
+  CBZ resultante puede ocupar más que el PDF original.
+- La inferencia es CPU. No se usa GPU/NNAPI.
+- El reescalado con blend sí usa la GPU (Vulkan) a través de `realesrgan-ncnn-vulkan`.
+  Sin GPU/Vulkan la detección sigue funcionando, pero el reescalado no.
+- Diferencias mínimas de decodificación de imagen (Pillow vs. BitmapFactory/CoreImage) pueden
+  cambiar ligeramente una detección límite, pero se usa el mismo modelo y el mismo pipeline.
+
+## Modelo
+
+`models/manga_panel_detector_int8.tflite` es una copia del asset de Chika. Es el modelo
+Manga109-trained distribuido por Chika bajo Apache-2.0; consulta el `THIRD_PARTY_NOTICES.md` del
+repositorio Chika para la atribución completa.
+
+El modelo de **reescalado** (Real-ESRGAN NCNN) no se versiona en este repositorio:
+se elige desde la pestaña **Reescalado** o se descarga bajo demanda. Así el
+repositorio no crece con binarios de decenas de MB ni depende de una única
+plataforma.

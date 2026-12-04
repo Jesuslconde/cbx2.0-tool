@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.tmp
+*.cbxy.cbz
+*.edited.cbz
+.pytest_cache/
+
+*.egg-info/
+
+# modelo de reescalado (no se versiona)
+models/upscale/
+*.upscaled.cbz

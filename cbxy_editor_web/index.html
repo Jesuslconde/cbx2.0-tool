@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Editor CBXY</title>
+    <link rel="stylesheet" href="/assets/app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">CB</div>
+        <div class="brand-text">
+          <h1>Editor CBXY</h1>
+          <p id="fileInfo">Cargando…</p>
+        </div>
+      </div>
+      <nav class="view-tabs" role="tablist" aria-label="Vistas">
+        <button
+          id="tabEditor"
+          class="view-tab active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+        >
+          Editor
+        </button>
+        <button
+          id="tabBatch"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+        >
+          Lote
+        </button>
+      </nav>
+      <div class="top-actions">
+        <button id="btnOpen" class="btn ghost" title="Abrir otro cómic">Abrir</button>
+        <button id="btnExport" class="btn ghost" title="Exportar a otra ruta" disabled>Exportar</button>
+        <span id="saveState" class="save-state">Sin cambios</span>
+        <button id="btnSave" class="btn primary" disabled>Guardar</button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace">
+      <section class="left-pane">
+        <div class="stage-toolbar">
+          <div class="page-nav">
+            <button id="btnPrev" class="icon-btn" title="Página anterior (RePág)">‹</button>
+            <span class="page-counter">
+              <input id="pageNumber" type="number" min="1" value="1" />
+              / <span id="pageCount">0</span>
+            </span>
+            <button id="btnNext" class="icon-btn" title="Página siguiente (AvPág)">›</button>
+            <select id="pageSelect" class="page-select" title="Ir a una página"></select>
+          </div>
+          <div id="modeHint" class="mode-hint">Selecciona un panel para empezar.</div>
+          <div class="zoom-controls">
+            <button id="btnZoomOut" class="icon-btn" title="Alejar">−</button>
+            <span id="zoomLabel">100%</span>
+            <button id="btnZoomIn" class="icon-btn" title="Acercar">+</button>
+            <button id="btnFit" class="btn ghost small" title="Ajustar a la ventana">Ajustar</button>
+          </div>
+        </div>
+
+        <div id="viewport" class="viewport">
+          <div id="page" class="page">
+            <img id="pageImage" alt="" draggable="false" />
+            <svg id="overlay" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+            <div id="spinner" class="spinner" hidden><span></span></div>
+          </div>
+          <div id="emptyViewport" class="empty-viewport" hidden>
+            <p>No se pudo cargar la imagen de esta página.</p>
+          </div>
+          <div id="welcome" class="welcome" hidden>
+            <div class="welcome-badge">CB</div>
+            <h2>Editor CBXY</h2>
+            <p>Abre un cómic para revisar y corregir los paneles detectados por el modelo.</p>
+            <button id="welcomeOpen" class="btn primary">Abrir cómic…</button>
+            <p class="welcome-hint">También puedes exportar a otra ruta desde el botón «Exportar».</p>
+          </div>
+        </div>
+
+        <div class="stage-status">
+          <span id="pageName">—</span>
+          <span id="imageSize">—</span>
+        </div>
+      </section>
+
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div>
+            <h2>Paneles</h2>
+            <p id="panelSummary">—</p>
+          </div>
+          <div class="sidebar-head-actions">
+            <button
+              id="btnResetPage"
+              class="btn ghost small"
+              title="Descartar los cambios de esta página"
+            >
+              Restablecer
+            </button>
+          </div>
+        </div>
+
+        <div class="upscale-option">
+          <label class="upscale-toggle" for="editorUpscaleToggle">
+            <input id="editorUpscaleToggle" type="checkbox" />
+            <span>Reescalar (opcional)</span>
+          </label>
+          <div id="editorUpscalePanel" class="upscale-panel" hidden></div>
+          <button id="editorUpscaleWork" class="btn primary small" type="button" hidden>
+            Reescalar y detectar
+          </button>
+        </div>
+
+        <div id="panelList" class="panel-list"></div>
+
+        <div class="sidebar-footer">
+          <div class="order-controls">
+            <span class="order-label">Orden del panel seleccionado</span>
+            <div class="order-buttons">
+              <button
+                id="btnMoveUp"
+                class="btn ghost small"
+                type="button"
+                title="Selecciona un panel para cambiar su orden"
+                disabled
+              >
+                ↑ Subir
+              </button>
+              <button
+                id="btnMoveDown"
+                class="btn ghost small"
+                type="button"
+                title="Selecciona un panel para cambiar su orden"
+                disabled
+              >
+                ↓ Bajar
+              </button>
+            </div>
+          </div>
+          <div class="sidebar-buttons">
+            <button id="btnAddPanel" class="btn secondary">+ Añadir panel</button>
+            <button id="btnDrawNew" class="btn ghost">Dibujar nuevo</button>
+          </div>
+          <p id="outputInfo" class="output-info"></p>
+          <p class="shortcuts">
+            Ctrl+O abrir · Ctrl+S guardar · Ctrl+Shift+S exportar · Ctrl+Z deshacer
+          </p>
+        </div>
+      </aside>
+    </main>
+
+    <main id="batchView" class="batch-view" hidden>
+      <section class="batch-shell">
+        <header class="batch-head">
+          <div>
+            <h2>Detección por lotes</h2>
+            <p>
+              Genera automáticamente los metadatos CBXY de todos los cómics de
+              una carpeta. Puedes filtrar por extensión y elegir una carpeta de
+              salida. Sin «Guardar sobre el original» se escriben junto a cada
+              archivo (<code>*.cbxy.cbz</code> o <code>.cbz</code> para CBR/PDF)
+              o en la carpeta de salida indicada.
+            </p>
+          </div>
+          <span id="batchBadge" class="batch-badge">Listo</span>
+        </header>
+
+        <div class="batch-config">
+          <label class="batch-field" for="batchFolder">
+            <span>Carpeta de cómics</span>
+            <div class="batch-field-row">
+              <input
+                id="batchFolder"
+                type="text"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="/ruta/a/los/comics"
+              />
+              <button id="btnBatchBrowse" class="btn ghost" type="button">
+                Examinar…
+              </button>
+            </div>
+          </label>
+
+          <div class="batch-options upscale-options">
+            <label class="batch-field" for="batchExtensions">
+              <span>Procesar solo</span>
+              <select id="batchExtensions" class="page-select">
+                <option value="all" selected>Todos los formatos</option>
+                <option value="cbz">Solo CBZ / ZIP</option>
+                <option value="cbr">Solo CBR / RAR</option>
+                <option value="pdf">Solo PDF</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="batch-options">
+            <label class="batch-check">
+              <input id="batchOutputToggle" type="checkbox" />
+              <span>Guardar en una carpeta de salida</span>
+            </label>
+          </div>
+
+          <label class="batch-field" id="batchOutputRow" for="batchOutputDir" hidden>
+            <span>Carpeta de salida</span>
+            <div class="batch-field-row">
+              <input
+                id="batchOutputDir"
+                type="text"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="/ruta/de/salida"
+              />
+              <button id="btnBatchOutputBrowse" class="btn ghost" type="button">
+                Examinar…
+              </button>
+            </div>
+          </label>
+
+          <div class="batch-options">
+            <label class="batch-check">
+              <input id="batchInPlace" type="checkbox" />
+              <span>Guardar sobre el original (CBR/PDF se convierte a CBZ)</span>
+            </label>
+            <label class="batch-check">
+              <input id="batchOverwrite" type="checkbox" />
+              <span>Sobrescribir salidas existentes</span>
+            </label>
+            <label class="batch-check">
+              <input id="batchRtl" type="checkbox" />
+              <span>Manga (orden derecha-izquierda)</span>
+            </label>
+            <label class="batch-check">
+              <input id="batchUpscaleToggle" type="checkbox" />
+              <span>Reescalar antes de detectar</span>
+            </label>
+          </div>
+
+          <div id="batchUpscalePanel" class="upscale-panel" hidden></div>
+
+          <div class="batch-actions">
+            <button id="btnBatchStart" class="btn primary" type="button">
+              Iniciar detección
+            </button>
+            <button id="btnBatchCancel" class="btn ghost" type="button" hidden>
+              Detener
+            </button>
+            <span id="batchHint" class="batch-hint">
+              Elige una carpeta y pulsa «Iniciar detección».
+            </span>
+          </div>
+        </div>
+
+        <div id="batchProgress" class="batch-progress" hidden>
+          <div class="batch-progress-head">
+            <span id="batchProgressLabel">Preparando…</span>
+            <span id="batchProgressCount">0 / 0</span>
+          </div>
+          <div class="batch-progress-track">
+            <div id="batchProgressBar" class="batch-progress-bar"></div>
+          </div>
+        </div>
+
+        <div id="batchList" class="batch-list" role="list"></div>
+      </section>
+    </main>
+
+    <div id="detectOverlay" class="detect-overlay" role="alertdialog" aria-modal="true" aria-labelledby="detectTitle" hidden>
+      <div class="detect-card">
+        <div class="detect-spinner" aria-hidden="true"></div>
+        <h2 id="detectTitle">Generando paneles…</h2>
+        <p id="detectDetail" class="detect-detail">
+          Procesando las imágenes del cómic con el modelo de detección.
+        </p>
+        <div class="detect-progress-track">
+          <div id="detectProgressBar" class="detect-progress-bar"></div>
+        </div>
+        <p id="detectCount" class="detect-count">Preparando…</p>
+      </div>
+    </div>
+
+    <div id="fileModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="fileModalTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="fileModalTitle">Abrir cómic</h2>
+            <p id="fileModalSubtitle">Selecciona un archivo CBZ, CBR, ZIP, RAR o PDF.</p>
+          </div>
+          <button id="fileModalClose" class="icon-btn" type="button" title="Cerrar">×</button>
+        </header>
+
+        <div class="path-bar">
+          <button id="btnBrowseHome" class="icon-btn" type="button" title="Ir a la carpeta personal">⌂</button>
+          <button id="btnBrowseUp" class="icon-btn" type="button" title="Subir un nivel">↑</button>
+          <input id="pathInput" type="text" spellcheck="false" autocomplete="off" aria-label="Ruta de la carpeta" />
+          <button id="btnBrowseGo" class="btn ghost small" type="button">Ir</button>
+          <label class="hidden-toggle">
+            <input id="showHidden" type="checkbox" />
+            <span>Ocultos</span>
+          </label>
+        </div>
+
+        <div class="file-list-head">
+          <span>Nombre</span>
+          <span>Tamaño</span>
+          <span>Modificado</span>
+        </div>
+        <div id="fileList" class="file-list" role="listbox"></div>
+
+        <footer class="modal-foot">
+          <div id="fileNameRow" class="filename-row" hidden>
+            <label for="fileName">Nombre del archivo</label>
+            <input id="fileName" type="text" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="modal-foot-row">
+            <span id="fileStatus" class="file-status"></span>
+            <div class="modal-actions">
+              <button id="fileCancel" class="btn ghost" type="button">Cancelar</button>
+              <button id="fileConfirm" class="btn primary" type="button" disabled>Abrir</button>
+            </div>
+          </div>
+        </footer>
+      </section>
+    </div>
+
+    <div id="readingOrderModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-reading-order></div>
+      <section
+        class="modal-card reading-order-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="readingOrderTitle"
+      >
+        <header class="modal-head">
+          <div>
+            <h2 id="readingOrderTitle">¿Orden de lectura?</h2>
+            <p id="readingOrderSubtitle">
+              Elige cómo se ordenarán los paneles detectados en este cómic.
+            </p>
+          </div>
+          <button
+            id="readingOrderClose"
+            class="icon-btn"
+            type="button"
+            title="Cancelar"
+          >
+            ×
+          </button>
+        </header>
+        <div class="reading-order-actions">
+          <button id="readingOrderLtr" class="reading-order-option" type="button">
+            <span class="reading-order-icon">→</span>
+            <strong>Izquierda a derecha</strong>
+            <small>Cómic occidental</small>
+          </button>
+          <button id="readingOrderRtl" class="reading-order-option" type="button">
+            <span class="reading-order-icon">←</span>
+            <strong>Derecha a izquierda</strong>
+            <small>Manga</small>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <template id="upscaleOptionsTemplate">
+      <div class="upscale-options-inner">
+        <label class="batch-field">
+          <span>Carpeta del modelo</span>
+          <div class="batch-field-row">
+            <input data-role="modelDir" type="text" spellcheck="false" autocomplete="off" placeholder="~/chika-upscale-models" />
+            <button data-role="modelBrowse" class="btn ghost" type="button">Examinar…</button>
+            <button data-role="modelCheck" class="btn ghost" type="button">Comprobar</button>
+          </div>
+        </label>
+
+        <div class="upscale-model-status">
+          <span data-role="modelBadge" class="batch-badge idle">Sin comprobar</span>
+          <span data-role="modelHint" class="batch-hint">Selecciona la carpeta del modelo o descárgalo.</span>
+        </div>
+
+        <div data-role="downloadRow" class="upscale-download" hidden>
+          <div class="batch-progress-head">
+            <span data-role="downloadLabel">Descargando modelo…</span>
+            <span data-role="downloadCount">0%</span>
+          </div>
+          <div class="batch-progress-track">
+            <div data-role="downloadBar" class="batch-progress-bar running"></div>
+          </div>
+        </div>
+
+        <div class="batch-actions">
+          <button data-role="modelDownload" class="btn secondary" type="button">Descargar modelo</button>
+          <button data-role="downloadCancel" class="btn ghost" type="button" hidden>Cancelar descarga</button>
+          <label class="batch-field upscale-model-select">
+            <span>Modelo</span>
+            <select data-role="modelSelect" class="page-select"></select>
+          </label>
+        </div>
+
+        <div class="batch-options upscale-options">
+          <label class="batch-field">
+            <span>Escala</span>
+            <select data-role="scale" class="page-select">
+              <option value="1.5">1,5× (conservadora)</option>
+              <option value="2" selected>2×</option>
+            </select>
+          </label>
+          <label class="batch-field">
+            <span>Formato</span>
+            <select data-role="format" class="page-select">
+              <option value="avif" selected>AVIF</option>
+              <option value="webp">WebP</option>
+              <option value="jpeg">JPEG</option>
+            </select>
+          </label>
+          <label class="batch-field">
+            <span>Calidad</span>
+            <input data-role="quality" type="number" min="1" max="100" value="60" />
+          </label>
+          <label class="batch-field upscale-blend">
+            <span>Mezcla IA <strong data-role="blendValue">30%</strong></span>
+            <input data-role="blend" type="range" min="0" max="100" value="30" />
+          </label>
+        </div>
+
+        <div class="batch-options">
+          <label class="batch-check">
+            <input data-role="sharpen" type="checkbox" checked />
+            <span>Enfocar el Lanczos (unsharp suave)</span>
+          </label>
+        </div>
+      </div>
+    </template>
+
+    <div id="toast" class="toast" role="status"></div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+ai-edge-litert>=1.0
+numpy>=1.26
+pillow>=10.0
+pypdfium2>=4.0
+rarfile>=4.0
