@@ -1017,10 +1017,18 @@ button:disabled {
 }
 
 .batch-badge.running,
+.batch-badge.pausing,
 .batch-badge.cancelling {
   border-color: rgba(56, 189, 248, 0.4);
   background: rgba(56, 189, 248, 0.1);
   color: var(--cyan);
+}
+
+.batch-badge.paused,
+.batch-badge.cancelled {
+  border-color: rgba(247, 178, 59, 0.4);
+  background: rgba(247, 178, 59, 0.1);
+  color: #f7b23b;
 }
 
 .batch-badge.completed {
@@ -1156,6 +1164,10 @@ button:disabled {
 .batch-progress-bar.cancelled,
 .batch-progress-bar.failed {
   background: linear-gradient(90deg, #b45454, #f87171);
+}
+
+.batch-progress-bar.paused {
+  background: linear-gradient(90deg, #b57a1e, #f7b23b);
 }
 
 .batch-list {

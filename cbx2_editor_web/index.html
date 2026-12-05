@@ -166,7 +166,9 @@
               una carpeta. Puedes filtrar por extensión y elegir una carpeta de
               salida. Sin «Guardar sobre el original» se escriben junto a cada
               archivo (<code>*.cbxy.cbz</code> o <code>.cbz</code> para CBR/PDF)
-              o en la carpeta de salida indicada.
+              o en la carpeta de salida indicada. El lote sigue ejecutándose en
+              segundo plano aunque cierres esta pestaña; al volver a abrir el
+              editor puedes consultarlo, pararlo y reanudarlo.
             </p>
           </div>
           <span id="batchBadge" class="batch-badge">Listo</span>
@@ -249,8 +251,23 @@
             <button id="btnBatchStart" class="btn primary" type="button">
               Iniciar detección
             </button>
-            <button id="btnBatchCancel" class="btn ghost" type="button" hidden>
-              Detener
+            <button
+              id="btnBatchCancel"
+              class="btn ghost"
+              type="button"
+              title="Pausa el lote al terminar el cómic actual"
+              hidden
+            >
+              Parar
+            </button>
+            <button
+              id="btnBatchResume"
+              class="btn secondary"
+              type="button"
+              title="Continúa el lote desde el primer cómic pendiente"
+              hidden
+            >
+              Reanudar
             </button>
             <span id="batchHint" class="batch-hint">
               Elige una carpeta y pulsa «Iniciar detección».

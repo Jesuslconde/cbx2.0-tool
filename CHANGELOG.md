@@ -19,6 +19,8 @@ Primera versión pública.
 - Detección automática de paneles en segundo plano al abrir un cómic.
 - Detección por lotes sobre carpetas, con filtro por extensión, carpeta de salida
   opcional y soporte de sobrescritura.
+- Los lotes continúan al cerrar el navegador, se guardan en disco y se pueden
+  parar y reanudar desde el primer cómic pendiente.
 - Exportación a CBZ/ZIP con escritura atómica y conservación de las entradas no
   modificadas del archivo original.
 - Explorador de archivos con soporte de rutas locales, `file://` y `smb://`.

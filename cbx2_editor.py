@@ -922,6 +922,23 @@ def batch_output_path(
     return path.with_name(path.stem + ".cbxy.cbz")
 
 
+BATCH_STATE_VERSION = 1
+
+
+def default_batch_state_path() -> Path:
+    """Return the user state file used to restore the last batch job."""
+    override = os.environ.get("CBX2_BATCH_STATE")
+    if override:
+        return Path(override).expanduser()
+    if os.name == "nt":
+        raw_base = os.environ.get("LOCALAPPDATA")
+        base = Path(raw_base) if raw_base else Path.home() / "AppData" / "Local"
+    else:
+        raw_base = os.environ.get("XDG_STATE_HOME")
+        base = Path(raw_base).expanduser() if raw_base else Path.home() / ".local" / "state"
+    return base / "cbx2-tool" / "batch.json"
+
+
 class BatchJob:
     """Run CBXY detection over every comic of a folder in a background thread."""
 
@@ -941,6 +958,7 @@ class BatchJob:
         upscale_model: dict[str, Any] | None = None,
         output_dir: Path | None = None,
         extensions: Sequence[str] | None = None,
+        state_path: Path | None = None,
     ):
         self.id = job_id
         self.folder = folder
@@ -954,8 +972,9 @@ class BatchJob:
         self.upscale_model = upscale_model
         self.output_dir = output_dir
         self.extensions = sorted(extensions) if extensions else None
+        self.state_path = state_path
         self.lock = threading.RLock()
-        self.cancel_event = threading.Event()
+        self.pause_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.status = "running"
         self.started_at = time.time()
@@ -977,34 +996,232 @@ class BatchJob:
     @property
     def is_running(self) -> bool:
         with self.lock:
-            return self.status in {"running", "cancelling"}
+            return self.status in {"running", "pausing"}
 
     def start(self) -> None:
-        thread = threading.Thread(
-            target=self.run, name=f"cbxy-batch-{self.id}", daemon=True
-        )
-        self.thread = thread
-        thread.start()
+        with self.lock:
+            if self.thread is not None and self.thread.is_alive():
+                return
+            self.thread = threading.Thread(
+                target=self.run, name=f"cbxy-batch-{self.id}", daemon=True
+            )
+        self._save_state()
+        self.thread.start()
 
-    def request_cancel(self) -> None:
-        self.cancel_event.set()
+    def request_pause(self) -> None:
+        """Ask the job to stop after the current comic (or page in upscaling)."""
+        self.pause_event.set()
         with self.lock:
             if self.status == "running":
-                self.status = "cancelling"
+                self.status = "pausing"
+        self._save_state()
+
+    def resume(self) -> bool:
+        """Continue a paused or interrupted job, retrying pending/error items."""
+        with self.lock:
+            if self.thread is not None and self.thread.is_alive():
+                return False
+            if self.status not in {"paused", "interrupted", "failed"}:
+                return False
+            for item in self.items:
+                if item["status"] != "success":
+                    item["status"] = "pending"
+                    item["error"] = None
+            self.pause_event.clear()
+            self.status = "running"
+            self.error = None
+            self.current = None
+            self.started_at = time.time()
+            self.finished_at = None
+            self.thread = None
+        self._save_state()
+        self.start()
+        return True
+
+    def _save_state(self) -> None:
+        if self.state_path is None:
+            return
+        state = self.to_state()
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.state_path.with_name(
+                f"{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            tmp_path.write_text(
+                json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self.state_path)
+        except OSError:
+            # A read-only home or a full disk should not abort the running job.
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except (OSError, UnboundLocalError):
+                pass
+
+    def to_state(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "version": BATCH_STATE_VERSION,
+                "id": self.id,
+                "folder": str(self.folder),
+                "inPlace": self.in_place,
+                "overwrite": self.overwrite,
+                "rtl": self.rtl,
+                "modelPath": str(self.model_path),
+                "threads": self.threads,
+                "maxDimension": self.max_dimension,
+                "outputDir": str(self.output_dir) if self.output_dir else None,
+                "extensions": list(self.extensions) if self.extensions else None,
+                "upscale": (
+                    {
+                        "modelName": self.upscale_config.model_name,
+                        "scale": self.upscale_config.scale,
+                        "blend": self.upscale_config.blend,
+                        "sharpen": self.upscale_config.sharpen,
+                        "format": self.upscale_config.format,
+                        "quality": self.upscale_config.quality,
+                    }
+                    if self.upscale_config is not None
+                    else None
+                ),
+                "upscaleModel": self.upscale_model,
+                "status": self.status,
+                "startedAt": self.started_at,
+                "finishedAt": self.finished_at,
+                "error": self.error,
+                "items": [dict(item) for item in self.items],
+            }
+
+    @classmethod
+    def from_state(
+        cls, data: Any, *, state_path: Path | None = None
+    ) -> "BatchJob":
+        """Rebuild a job from its persisted state.
+
+        A job that was running when the server stopped is restored as paused so
+        the user can resume it explicitly instead of it silently disappearing.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("El estado del lote no es un objeto.")
+        if data.get("version") != BATCH_STATE_VERSION:
+            raise ValueError("La versión del estado del lote no es compatible.")
+        items_raw = data.get("items")
+        if not isinstance(items_raw, list) or not items_raw:
+            raise ValueError("El estado del lote no contiene elementos.")
+
+        comics: list[Path] = []
+        for item in items_raw:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                raise ValueError("El estado del lote contiene un elemento no válido.")
+            comics.append(Path(item["path"]))
+
+        upscale_raw = data.get("upscale")
+        upscale_config = None
+        if isinstance(upscale_raw, dict):
+            try:
+                upscale_config = UpscaleConfig(
+                    model_name=str(upscale_raw.get("modelName", "")),
+                    scale=float(upscale_raw.get("scale", 2.0)),
+                    blend=float(upscale_raw.get("blend", 0.3)),
+                    sharpen=bool(upscale_raw.get("sharpen", True)),
+                    format=str(upscale_raw.get("format", "avif")),
+                    quality=int(upscale_raw.get("quality", 60)),
+                ).normalized()
+            except (TypeError, ValueError, UpscaleError):
+                upscale_config = None
+
+        output_dir_raw = data.get("outputDir")
+        extensions_raw = data.get("extensions")
+        job = cls(
+            str(data.get("id") or uuid.uuid4().hex[:12]),
+            Path(str(data.get("folder", ""))),
+            comics,
+            in_place=bool(data.get("inPlace", False)),
+            overwrite=bool(data.get("overwrite", False)),
+            rtl=bool(data.get("rtl", False)),
+            model_path=Path(str(data.get("modelPath", ""))),
+            threads=max(1, int(data.get("threads", 4))),
+            max_dimension=int(data.get("maxDimension", 2560)),
+            upscale_config=upscale_config,
+            upscale_model=(
+                data.get("upscaleModel")
+                if isinstance(data.get("upscaleModel"), dict)
+                else None
+            ),
+            output_dir=(
+                Path(output_dir_raw) if isinstance(output_dir_raw, str) else None
+            ),
+            extensions=(
+                [str(value) for value in extensions_raw]
+                if isinstance(extensions_raw, list)
+                else None
+            ),
+            state_path=state_path,
+        )
+
+        saved_by_path = {
+            str(item.get("path")): item
+            for item in items_raw
+            if isinstance(item, dict)
+        }
+        for item in job.items:
+            saved = saved_by_path.get(item["path"])
+            if not isinstance(saved, dict):
+                continue
+            output = saved.get("output")
+            if isinstance(output, str):
+                item["output"] = output
+            status = saved.get("status")
+            item["status"] = (
+                status
+                if status in {"pending", "running", "success", "error", "paused"}
+                else "pending"
+            )
+            item["pages"] = int(saved.get("pages") or 0)
+            error = saved.get("error")
+            item["error"] = error if isinstance(error, str) else None
+
+        status = data.get("status")
+        job.status = (
+            status
+            if status in {"running", "pausing", "paused", "completed", "failed"}
+            else "paused"
+        )
+        job.started_at = float(data.get("startedAt") or time.time())
+        finished = data.get("finishedAt")
+        job.finished_at = float(finished) if isinstance(finished, (int, float)) else None
+        error = data.get("error")
+        job.error = error if isinstance(error, str) else None
+
+        # No thread survives a server restart: pause whatever was in flight.
+        if job.status in {"running", "pausing"}:
+            job.status = "paused"
+            job.finished_at = job.finished_at or time.time()
+        for item in job.items:
+            if item["status"] == "running":
+                item["status"] = "pending"
+        job.current = None
+        return job
 
     def run(self) -> None:
+        detector: MangaPanelDetector | None = None
         try:
             if not self.model_path.is_file():
                 raise EditorError("El modelo de detección no está disponible.")
             detector = MangaPanelDetector(self.model_path, num_threads=self.threads)
             for item in self.items:
-                if self.cancel_event.is_set():
-                    break
+                with self.lock:
+                    if self.pause_event.is_set():
+                        break
+                    if item["status"] == "success":
+                        continue
+                    item["status"] = "running"
+                    item["error"] = None
+                    self.current = item["name"]
+                self._save_state()
                 path = Path(item["path"])
                 output = Path(item["output"])
-                with self.lock:
-                    item["status"] = "running"
-                    self.current = item["name"]
                 try:
                     if output.exists() and output != path and not self.overwrite:
                         raise FileExistsError(
@@ -1032,7 +1249,7 @@ class BatchJob:
                                 temp_upscaled,
                                 self.upscale_config,
                                 self.upscale_model,
-                                cancel=self.cancel_event,
+                                cancel=self.pause_event,
                             )
                             target = temp_upscaled
                         pages = process_comic(
@@ -1054,14 +1271,24 @@ class BatchJob:
                     with self.lock:
                         item["status"] = "success"
                         item["pages"] = pages
+                        item["error"] = None
                 except UpscaleCancelled:
                     with self.lock:
-                        item["status"] = "cancelled"
-                    break
+                        if self.pause_event.is_set():
+                            # Paused during upscaling: retry this comic on resume.
+                            item["status"] = "pending"
+                            item["error"] = None
+                        else:
+                            item["status"] = "error"
+                            item["error"] = "Reescalado cancelado."
+                    if self.pause_event.is_set():
+                        break
                 except Exception as exc:
                     with self.lock:
                         item["status"] = "error"
                         item["error"] = str(exc) or exc.__class__.__name__
+                finally:
+                    self._save_state()
         except Exception as exc:  # defensive: the model or environment failed
             with self.lock:
                 self.status = "failed"
@@ -1070,10 +1297,16 @@ class BatchJob:
             with self.lock:
                 self.current = None
                 self.finished_at = time.time()
-                if self.status not in {"failed", "cancelling", "cancelled"}:
-                    self.status = "completed"
-                elif self.status == "cancelling":
-                    self.status = "cancelled"
+                if self.status != "failed":
+                    unfinished = any(
+                        item["status"] != "success" for item in self.items
+                    )
+                    self.status = (
+                        "paused"
+                        if self.pause_event.is_set() and unfinished
+                        else "completed"
+                    )
+            self._save_state()
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -1113,7 +1346,10 @@ class BatchJob:
                 "failed": failures,
                 "pages": sum(int(item["pages"]) for item in self.items),
                 "items": [dict(item) for item in self.items],
-                "canCancel": self.status in {"running", "cancelling"},
+                "canPause": self.status in {"running", "pausing"},
+                "canResume": self.status in {"paused", "interrupted", "failed"}
+                and not (self.thread is not None and self.thread.is_alive()),
+                "canCancel": self.status in {"running", "pausing"},
             }
 
 
@@ -1136,10 +1372,16 @@ class EditorApp:
         threads: int = 4,
         max_dimension: int = 2560,
         upscale_model_dir: Path | None = None,
+        batch_state_path: Path | None = None,
     ):
         self.lock = threading.RLock()
         self.batch_lock = threading.RLock()
         self.batch_job: BatchJob | None = None
+        self.batch_state_path = (
+            Path(batch_state_path).expanduser()
+            if batch_state_path is not None
+            else None
+        )
         self.upscale_lock = threading.RLock()
         self.upscale_download: ModelDownloadJob | None = None
         self.upscale_model_dir = (
@@ -1168,12 +1410,31 @@ class EditorApp:
             )
             self.browse_root = self.session.source_path.parent
             self.session.start_detection()
+        self._restore_batch_state()
+
+    def _restore_batch_state(self) -> None:
+        path = self.batch_state_path
+        if path is None:
+            return
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except OSError:
+            return
+        try:
+            data = json.loads(raw)
+            job = BatchJob.from_state(data, state_path=path)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return
+        with self.batch_lock:
+            self.batch_job = job
 
     def close(self) -> None:
         with self.batch_lock:
             job = self.batch_job
         if job is not None:
-            job.request_cancel()
+            job.request_pause()
             if job.thread is not None:
                 job.thread.join(timeout=1.5)
         with self.lock:
@@ -1633,6 +1894,7 @@ class EditorApp:
                 upscale_model=upscale_model,
                 output_dir=output_path,
                 extensions=list(allowed) if extensions else None,
+                state_path=self.batch_state_path,
             )
             self.batch_job = job
             job.start()
@@ -1647,14 +1909,38 @@ class EditorApp:
             raise EditorError("Lote no encontrado.", HTTPStatus.NOT_FOUND)
         return {"job": job.snapshot()}
 
-    def cancel_batch(self, job_id: str | None = None) -> dict[str, Any]:
+    def stop_batch(self, job_id: str | None = None) -> dict[str, Any]:
+        """Pause a running batch after the current comic finishes."""
         with self.batch_lock:
             job = self.batch_job
         if job is None:
             raise EditorError("No hay ningún lote en curso.", HTTPStatus.CONFLICT)
         if job_id is not None and job.id != job_id:
             raise EditorError("Lote no encontrado.", HTTPStatus.NOT_FOUND)
-        job.request_cancel()
+        if not job.snapshot()["canPause"]:
+            raise EditorError(
+                "El lote ya está detenido o terminado.", HTTPStatus.CONFLICT
+            )
+        job.request_pause()
+        return {"job": job.snapshot()}
+
+    def cancel_batch(self, job_id: str | None = None) -> dict[str, Any]:
+        """Backward-compatible alias: stopping now means pausing/resuming."""
+        return self.stop_batch(job_id)
+
+    def resume_batch(self, job_id: str | None = None) -> dict[str, Any]:
+        """Resume a paused/interrupted batch from its first unfinished item."""
+        with self.batch_lock:
+            job = self.batch_job
+        if job is None:
+            raise EditorError("No hay ningún lote que reanudar.", HTTPStatus.CONFLICT)
+        if job_id is not None and job.id != job_id:
+            raise EditorError("Lote no encontrado.", HTTPStatus.NOT_FOUND)
+        if not job.resume():
+            raise EditorError(
+                "El lote no se puede reanudar en este momento.",
+                HTTPStatus.CONFLICT,
+            )
         return {"job": job.snapshot()}
 
     # -- blend upscaling ---------------------------------------------------
@@ -2086,14 +2372,24 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            if path == "/api/batch/cancel":
+            if path in {"/api/batch/stop", "/api/batch/cancel"}:
                 payload = self._read_json()
                 if not isinstance(payload, dict):
                     raise EditorError("La petición debe ser un objeto JSON.")
                 job_id = payload.get("id")
                 if job_id is not None and not isinstance(job_id, str):
                     raise EditorError("El identificador del lote no es válido.")
-                self._json(HTTPStatus.OK, self.app.cancel_batch(job_id))
+                self._json(HTTPStatus.OK, self.app.stop_batch(job_id))
+                return
+
+            if path == "/api/batch/resume":
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise EditorError("La petición debe ser un objeto JSON.")
+                job_id = payload.get("id")
+                if job_id is not None and not isinstance(job_id, str):
+                    raise EditorError("El identificador del lote no es válido.")
+                self._json(HTTPStatus.OK, self.app.resume_batch(job_id))
                 return
 
             if path == "/api/upscale/model/download":
@@ -2330,6 +2626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             threads=args.threads,
             max_dimension=args.max_dimension,
             upscale_model_dir=args.upscale_model_dir,
+            batch_state_path=default_batch_state_path(),
         )
     except Exception as exc:
         label = str(comic) if comic is not None else "el editor"

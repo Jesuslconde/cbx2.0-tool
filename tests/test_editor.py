@@ -636,6 +636,106 @@ class EditorAppTest(unittest.TestCase):
             [Path(item["output"]) for item in snapshot["items"]],
         )
 
+    def test_batch_can_be_paused_and_resumed(self) -> None:
+        model = self.root / "fake.tflite"
+        model.write_bytes(b"model")
+        state_path = self.root / "state" / "batch.json"
+        app = EditorApp(
+            None, None, model_path=model, batch_state_path=state_path
+        )
+        self.apps.append(app)
+
+        started = threading.Event()
+        release = threading.Event()
+        processed: list[str] = []
+
+        def fake_process(**kwargs):
+            processed.append(Path(kwargs["path"]).name)
+            started.set()
+            release.wait(timeout=5)
+            return 1
+
+        with patch("cbx2_editor.MangaPanelDetector"), patch(
+            "cbx2_editor.process_comic", side_effect=fake_process
+        ):
+            job = app.start_batch(str(self.root), in_place=False)
+            self.assertTrue(started.wait(timeout=2))
+            paused = app.stop_batch(job["id"])["job"]
+            self.assertEqual("pausing", paused["status"])
+            release.set()
+
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "paused":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not pause")
+
+            self.assertTrue(snapshot["canResume"])
+            self.assertEqual(1, snapshot["success"])
+            self.assertEqual("pending", snapshot["items"][1]["status"])
+            self.assertTrue(state_path.is_file())
+
+            app.resume_batch(job["id"])
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "completed":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not resume")
+
+        self.assertEqual(2, snapshot["success"])
+        self.assertEqual(
+            ["one.cbz", "two.cbz"], sorted(processed)
+        )
+
+    def test_interrupted_batch_is_restored_as_paused(self) -> None:
+        model = self.root / "fake.tflite"
+        model.write_bytes(b"model")
+        state_path = self.root / "state" / "batch.json"
+        app = EditorApp(
+            None, None, model_path=model, batch_state_path=state_path
+        )
+        self.apps.append(app)
+
+        with patch("cbx2_editor.MangaPanelDetector"), patch(
+            "cbx2_editor.process_comic", return_value=1
+        ):
+            job = app.start_batch(str(self.root), in_place=False)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "completed":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not finish")
+
+        # Simulate the editor being closed while a comic was in progress.
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["status"] = "running"
+        state["finishedAt"] = None
+        state["items"][0]["status"] = "pending"
+        state["items"][1]["status"] = "running"
+        state_path.write_text(
+            json.dumps(state), encoding="utf-8"
+        )
+
+        restored = EditorApp(
+            None, None, model_path=model, batch_state_path=state_path
+        )
+        self.apps.append(restored)
+        snapshot = restored.batch_status()["job"]
+        self.assertIsNotNone(snapshot)
+        self.assertEqual("paused", snapshot["status"])
+        self.assertTrue(snapshot["canResume"])
+        self.assertEqual("pending", snapshot["items"][1]["status"])
+        self.assertEqual("two.cbz", snapshot["items"][1]["name"])
+
 
 class HttpApiTest(unittest.TestCase):
     def setUp(self) -> None:

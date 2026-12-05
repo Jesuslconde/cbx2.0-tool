@@ -220,7 +220,14 @@ cómics (CBZ, CBR, ZIP, RAR o PDF) que haya en una carpeta, sin abrirlos uno a u
    cómic se reescala antes de detectar sus paneles.
 4. Pulsa **Iniciar detección** (o **Reescalar y detectar** si activaste el
    reescalado). La lista muestra el progreso por cómic y los errores de cada
-   archivo; puedes detener el lote tras el cómic en curso.
+   archivo. Con **Parar** el lote se detiene al terminar el cómic en curso y
+   queda en pausa; con **Reanudar** continúa desde el primer cómic pendiente.
+
+El lote se ejecuta en el servidor local, no en la pestaña del navegador: puedes
+cerrar la ventana y seguirá trabajando. Su estado se guarda en
+`~/.local/state/cbx2-tool/batch.json` (o en `%LOCALAPPDATA%\cbx2-tool\batch.json`
+en Windows). Si reinicias el editor, el último lote aparece en pausa y puedes
+reanudarlo sin volver a seleccionar la carpeta.
 
 Sin «Guardar sobre el original» se escribe un `.cbxy.cbz` junto al CBZ y un
 `.cbz` con el mismo nombre junto al CBR o PDF, o en la carpeta de salida si la

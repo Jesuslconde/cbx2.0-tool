@@ -52,6 +52,7 @@ const state = {
     job: null,
     timer: null,
     startInFlight: false,
+    resumeInFlight: false,
     notified: null,
     rtlInitialized: false,
   },
@@ -136,6 +137,7 @@ const els = {
   btnBatchOutputBrowse: $('btnBatchOutputBrowse'),
   btnBatchStart: $('btnBatchStart'),
   btnBatchCancel: $('btnBatchCancel'),
+  btnBatchResume: $('btnBatchResume'),
   batchHint: $('batchHint'),
   batchBadge: $('batchBadge'),
   batchProgress: $('batchProgress'),
@@ -2183,9 +2185,11 @@ function batchStatusLabel(status) {
   return (
     {
       running: 'En curso',
-      cancelling: 'Deteniendo…',
+      pausing: 'Parando…',
+      paused: 'En pausa',
+      interrupted: 'Interrumpido',
       completed: 'Completado',
-      cancelled: 'Cancelado',
+      cancelled: 'En pausa',
       failed: 'Error',
     }[status] || 'Listo'
   );
@@ -2198,7 +2202,7 @@ function batchItemLabel(status) {
       running: 'Detectando…',
       success: 'Listo',
       error: 'Error',
-      cancelled: 'Cancelado',
+      cancelled: 'En pausa',
     }[status] || status
   );
 }
@@ -2206,9 +2210,10 @@ function batchItemLabel(status) {
 function updateBatchControls() {
   const job = state.batch.job;
   const canDetect = state.session ? !!state.session.canDetect : false;
-  const busy = !!(job && job.canCancel);
+  const busy = !!(job && (job.canPause || job.canCancel));
+  const resumable = !!(job && job.canResume);
   const hasFolder = !!els.batchFolder.value.trim();
-  const locked = busy || state.batch.startInFlight;
+  const locked = busy || state.batch.startInFlight || state.batch.resumeInFlight;
   const upscaleOn = !!els.batchUpscaleToggle.checked;
   const group = state.upscale.batch;
   const upscaleOk = !upscaleOn || !!group.model?.ok;
@@ -2258,9 +2263,14 @@ function updateBatchControls() {
       ? 'Reescalar y detectar'
       : 'Iniciar detección';
   els.btnBatchCancel.hidden = !busy;
-  els.btnBatchCancel.disabled = !busy || job.status === 'cancelling';
+  els.btnBatchCancel.disabled = !busy || job.status === 'pausing';
   els.btnBatchCancel.textContent =
-    job && job.status === 'cancelling' ? 'Deteniendo…' : 'Detener';
+    job && job.status === 'pausing' ? 'Parando…' : 'Parar';
+  els.btnBatchResume.hidden = !resumable;
+  els.btnBatchResume.disabled = !resumable || state.batch.resumeInFlight;
+  els.btnBatchResume.textContent = state.batch.resumeInFlight
+    ? 'Reanudando…'
+    : 'Reanudar';
 
   if (!canDetect) {
     els.batchHint.textContent =
@@ -2353,11 +2363,13 @@ function renderBatchJob() {
     ? `Procesando ${job.current}`
     : job.status === 'completed'
       ? 'Lote completado'
-      : job.status === 'cancelled'
-        ? 'Lote cancelado'
+      : job.status === 'paused' || job.status === 'cancelled'
+        ? 'Lote en pausa'
         : job.status === 'failed'
           ? 'El lote ha fallado'
-          : 'Preparando…';
+          : job.status === 'pausing'
+            ? 'Parando tras el cómic actual…'
+            : 'Preparando…';
   els.batchProgressCount.textContent = `${finished} / ${total} · ${job.pages || 0} páginas`;
   els.batchProgressBar.style.width = `${percent}%`;
   els.batchProgressBar.className = `batch-progress-bar ${job.status}`;
@@ -2368,11 +2380,11 @@ function renderBatchJob() {
     els.batchHint.textContent = `${job.success} completado${job.success === 1 ? '' : 's'}${
       job.failed ? `, ${job.failed} con error` : ''
     } · ${job.folder}`;
-  } else if (job.status === 'cancelled') {
-    els.batchHint.textContent = `Lote detenido tras ${finished} de ${total} cómics.`;
-  } else if (job.status === 'cancelling') {
+  } else if (job.status === 'paused' || job.status === 'cancelled') {
+    els.batchHint.textContent = `Lote en pausa tras ${finished} de ${total} cómics. Pulsa «Reanudar» para continuar.`;
+  } else if (job.status === 'pausing') {
     els.batchHint.textContent =
-      'Deteniendo tras el cómic actual. Espera a que termine la detección en curso.';
+      'Parando tras el cómic actual. Espera a que termine la detección en curso.';
   } else if (job.status === 'running') {
     els.batchHint.textContent = `${job.total} cómic${job.total === 1 ? '' : 's'} en ${job.folder}`;
   }
@@ -2384,7 +2396,7 @@ function applyBatchJob(job, options = {}) {
   if (job) {
     const key = `${job.id}:${job.status}`;
     if (
-      ['completed', 'cancelled', 'failed'].includes(job.status) &&
+      ['completed', 'paused', 'cancelled', 'failed'].includes(job.status) &&
       state.batch.notified !== key
     ) {
       state.batch.notified = key;
@@ -2396,8 +2408,8 @@ function applyBatchJob(job, options = {}) {
           'success',
           5000,
         );
-      } else if (job.status === 'cancelled') {
-        showToast('Lote cancelado.', 'error', 3600);
+      } else if (job.status === 'paused' || job.status === 'cancelled') {
+        showToast('Lote en pausa. Puedes reanudarlo cuando quieras.', 'info', 4200);
       } else {
         showToast(`El lote falló: ${job.error || 'error desconocido'}`, 'error', 7000);
       }
@@ -2405,16 +2417,21 @@ function applyBatchJob(job, options = {}) {
   }
   renderBatchJob();
   if (!options.stopPolling) {
-    if (state.batch.job?.canCancel) scheduleBatchPoll();
+    if (state.batch.job?.canPause || state.batch.job?.canCancel) {
+      scheduleBatchPoll();
+    } else if (state.batch.job?.canResume) {
+      // Keep the list in sync if the job is resumed from another tab.
+      scheduleBatchPoll(4000);
+    }
   }
 }
 
-function scheduleBatchPoll() {
+function scheduleBatchPoll(delay = 1000) {
   if (state.batch.timer) clearTimeout(state.batch.timer);
   state.batch.timer = setTimeout(async () => {
     state.batch.timer = null;
     await refreshBatchStatus({ silent: true });
-  }, 1000);
+  }, delay);
 }
 
 async function refreshBatchStatus(options = {}) {
@@ -2485,18 +2502,39 @@ async function startBatch() {
   }
 }
 
-async function cancelBatch() {
+async function stopBatch() {
   const job = state.batch.job;
-  if (!job || !job.canCancel) return;
+  if (!job || !(job.canPause || job.canCancel)) return;
   els.btnBatchCancel.disabled = true;
   try {
-    const data = await api('/api/batch/cancel', {
+    const data = await api('/api/batch/stop', {
       method: 'POST',
       body: { id: job.id },
     });
     applyBatchJob(data ? data.job : job);
+    showToast('Parando el lote tras el cómic actual…', 'info', 3600);
   } catch (error) {
-    showToast(`No se pudo detener el lote: ${error.message}`, 'error', 5000);
+    showToast(`No se pudo parar el lote: ${error.message}`, 'error', 5000);
+    updateBatchControls();
+  }
+}
+
+async function resumeBatch() {
+  const job = state.batch.job;
+  if (!job || !job.canResume || state.batch.resumeInFlight) return;
+  state.batch.resumeInFlight = true;
+  updateBatchControls();
+  try {
+    const data = await api('/api/batch/resume', {
+      method: 'POST',
+      body: { id: job.id },
+    });
+    applyBatchJob(data ? data.job : job);
+    showToast('Lote reanudado.', 'success', 3000);
+  } catch (error) {
+    showToast(`No se pudo reanudar el lote: ${error.message}`, 'error', 5000);
+  } finally {
+    state.batch.resumeInFlight = false;
     updateBatchControls();
   }
 }
@@ -2881,7 +2919,8 @@ function bindEvents() {
   els.editorUpscaleWork.addEventListener('click', workEditorUpscale);
   els.batchUpscaleToggle.addEventListener('change', toggleBatchUpscale);
   els.btnBatchStart.addEventListener('click', startBatch);
-  els.btnBatchCancel.addEventListener('click', cancelBatch);
+  els.btnBatchCancel.addEventListener('click', stopBatch);
+  els.btnBatchResume.addEventListener('click', resumeBatch);
   els.batchFolder.addEventListener('input', updateBatchControls);
   els.batchFolder.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
