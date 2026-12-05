@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
@@ -17,6 +18,7 @@ from cbx2_upscale import (
     UpscaleConfig,
     UpscaleError,
     _model_scales,
+    detect_gpu,
     inspect_model_dir,
     upscale_comic,
     upscale_output_path,
@@ -103,6 +105,58 @@ class ModelDiscoveryTest(unittest.TestCase):
             scales = _model_scales(root / "models")
             self.assertEqual(scales["realesr-animevideov3"], [2])
             self.assertEqual(scales["realesrgan-x4plus"], [4])
+
+
+class GpuProbeTest(unittest.TestCase):
+    def test_detect_gpu_parses_adapter_from_verbose_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "realesrgan-ncnn-vulkan"
+            binary.write_bytes(b"#!/bin/sh\n")
+            output = (
+                "[0 AMD Radeon RX 6800 (RADV NAVI21)]  queueC=1[4]\n"
+                "[0 AMD Radeon RX 6800 (RADV NAVI21)]  fp16-p/s/a=1/1/1\n"
+                "[1 Intel(R) UHD Graphics (Intel)]  queueC=0[1]\n"
+            )
+            fake = SimpleNamespace(stdout="", stderr=output, returncode=0)
+            with patch("cbx2_upscale.subprocess.run", return_value=fake) as run:
+                info = detect_gpu(binary, Path(tmp) / "models")
+
+            self.assertTrue(info["ok"])
+            self.assertEqual(info["adapter"], "AMD Radeon RX 6800 (RADV NAVI21)")
+            self.assertEqual([device["id"] for device in info["devices"]], [0, 1])
+            self.assertIn("-v", run.call_args.args[0])
+
+    def test_detect_gpu_reports_missing_vulkan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "realesrgan-ncnn-vulkan"
+            binary.write_bytes(b"#!/bin/sh\n")
+            fake = SimpleNamespace(
+                stdout="", stderr="vkCreateInstance failed", returncode=1
+            )
+            with patch("cbx2_upscale.subprocess.run", return_value=fake):
+                info = detect_gpu(binary, Path(tmp) / "models")
+
+            self.assertFalse(info["ok"])
+            self.assertIsNone(info["adapter"])
+            self.assertIn("Vulkan", info["error"])
+
+    def test_inspect_model_dir_probes_gpu_only_on_demand(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = make_model_dir(Path(tmp) / "model")
+            info = inspect_model_dir(model_dir)
+            self.assertIsNone(info["gpu"])
+
+            probed = {
+                "ok": True,
+                "adapter": "AMD Radeon RX 6800 (RADV NAVI21)",
+                "devices": [],
+                "error": None,
+            }
+            with patch("cbx2_upscale.detect_gpu", return_value=probed) as detect:
+                info = inspect_model_dir(model_dir, probe_gpu=True)
+
+            self.assertEqual(info["gpu"], probed)
+            detect.assert_called_once()
 
 
 class OutputPathTest(unittest.TestCase):

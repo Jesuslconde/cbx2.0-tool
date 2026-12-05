@@ -172,7 +172,128 @@ def _model_scales(models_dir: Path) -> dict[str, list[int]]:
     return result
 
 
-def inspect_model_dir(raw: str | Path | None = None) -> dict[str, Any]:
+_GPU_ADAPTER_RE = re.compile(r"^\[(\d+)\s+([^\]]+)\]")
+
+
+def detect_gpu(
+    binary: str | Path,
+    models_dir: str | Path | None = None,
+    model_name: str = DEFAULT_MODEL,
+    *,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Run a tiny upscale to learn which Vulkan adapter the model uses.
+
+    It is deliberately a *probe*: the 8x8 image takes well under a second and
+    keeps the check independent from the actual pages.  NCNN prints the
+    adapter with ``-v`` even before processing the image.
+    """
+    binary_path = Path(binary).expanduser()
+    if not binary_path.is_file():
+        return {
+            "ok": False,
+            "adapter": None,
+            "devices": [],
+            "error": f"No se encontró el ejecutable {binary_path}.",
+        }
+
+    with tempfile.TemporaryDirectory(prefix="cbx2-gpu-probe-") as work:
+        work_dir = Path(work)
+        input_path = work_dir / "probe.png"
+        output_path = work_dir / "probe-out.png"
+        try:
+            Image.new("RGB", (8, 8), "white").save(input_path)
+        except Exception as exc:  # pragma: no cover - Pillow is a dependency
+            return {
+                "ok": False,
+                "adapter": None,
+                "devices": [],
+                "error": f"No se pudo preparar la sonda de GPU: {exc}",
+            }
+
+        command = [
+            str(binary_path),
+            "-i",
+            str(input_path),
+            "-o",
+            str(output_path),
+            "-n",
+            model_name,
+            "-s",
+            str(NATIVE_SCALE),
+            "-f",
+            "png",
+            "-v",
+        ]
+        if models_dir is not None:
+            command.extend(["-m", str(Path(models_dir).expanduser())])
+
+        try:
+            process = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except FileNotFoundError:
+            return {
+                "ok": False,
+                "adapter": None,
+                "devices": [],
+                "error": f"No se pudo ejecutar el modelo: {binary_path}",
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "adapter": None,
+                "devices": [],
+                "error": "La sonda de GPU tardó demasiado.",
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "adapter": None,
+                "devices": [],
+                "error": f"No se pudo ejecutar la sonda de GPU: {exc}",
+            }
+
+        output = "\n".join(
+            part for part in (process.stdout, process.stderr) if part
+        )
+        devices: list[dict[str, Any]] = []
+        for line in output.splitlines():
+            match = _GPU_ADAPTER_RE.match(line.strip())
+            if match is None:
+                continue
+            gpu_id = int(match.group(1))
+            name = match.group(2).strip()
+            if not name or any(item["id"] == gpu_id for item in devices):
+                continue
+            devices.append({"id": gpu_id, "name": name})
+
+        if devices:
+            return {
+                "ok": True,
+                "adapter": devices[0]["name"],
+                "devices": devices,
+                "error": None,
+            }
+
+        detail = " / ".join((output.strip().splitlines() or [])[-3:])
+        return {
+            "ok": False,
+            "adapter": None,
+            "devices": [],
+            "error": (
+                "No se detectó ningún dispositivo Vulkan."
+                + (f" Detalle: {detail}" if detail else "")
+            ),
+        }
+
+
+def inspect_model_dir(
+    raw: str | Path | None = None, *, probe_gpu: bool = False
+) -> dict[str, Any]:
     """Inspect a folder (or executable) and report what is usable for blending."""
     base = Path(raw).expanduser() if raw else default_model_dir()
     base = base.resolve(strict=False)
@@ -203,6 +324,15 @@ def inspect_model_dir(raw: str | Path | None = None) -> dict[str, Any]:
             "incluye «realesr-animevideov3»."
         )
 
+    gpu: dict[str, Any] | None = None
+    if probe_gpu and binary is not None and models_dir is not None and blend_models:
+        chosen = (
+            DEFAULT_MODEL
+            if DEFAULT_MODEL in blend_models
+            else blend_models[0]
+        )
+        gpu = detect_gpu(binary, models_dir, chosen)
+
     return {
         "path": str(base),
         "ok": error is None,
@@ -213,6 +343,7 @@ def inspect_model_dir(raw: str | Path | None = None) -> dict[str, Any]:
         "defaultModel": DEFAULT_MODEL if DEFAULT_MODEL in blend_models else (
             blend_models[0] if blend_models else None
         ),
+        "gpu": gpu,
         "platform": platform.system(),
         "machine": platform.machine(),
         "downloadSupported": download_supported(),

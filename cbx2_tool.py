@@ -1477,6 +1477,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Could not load model {model_path}: {exc}", file=sys.stderr)
         return 2
 
+    if not args.quiet:
+        print(
+            f"[detección] CPU (XNNPACK, {max(1, args.threads)} hilos)",
+            flush=True,
+        )
+
     failures = 0
     for path in inputs:
         output = output_path_for(path, args)

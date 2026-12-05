@@ -65,6 +65,12 @@ const state = {
     editor: { mounted: false, els: null },
     batch: { mounted: false, els: null },
   },
+  collapse: {
+    editorUpscale: false,
+    editorGray: false,
+    batchUpscale: false,
+    batchGray: false,
+  },
 };
 
 const els = {
@@ -151,17 +157,23 @@ const els = {
   batchProgressBar: $('batchProgressBar'),
   batchList: $('batchList'),
   editorUpscaleToggle: $('editorUpscaleToggle'),
+  editorUpscaleCollapse: $('editorUpscaleCollapse'),
   editorUpscalePanel: $('editorUpscalePanel'),
   editorUpscaleDetectRow: $('editorUpscaleDetectRow'),
   editorUpscaleDetect: $('editorUpscaleDetect'),
   editorUpscaleWork: $('editorUpscaleWork'),
   batchUpscaleToggle: $('batchUpscaleToggle'),
+  batchUpscaleCollapseRow: $('batchUpscaleCollapseRow'),
+  batchUpscaleCollapse: $('batchUpscaleCollapse'),
   batchUpscalePanel: $('batchUpscalePanel'),
   upscaleTemplate: $('upscaleOptionsTemplate'),
   editorGrayToggle: $('editorGrayToggle'),
+  editorGrayCollapse: $('editorGrayCollapse'),
   editorGrayPanel: $('editorGrayPanel'),
   editorGrayWork: $('editorGrayWork'),
   batchGrayToggle: $('batchGrayToggle'),
+  batchGrayCollapseRow: $('batchGrayCollapseRow'),
+  batchGrayCollapse: $('batchGrayCollapse'),
   batchGrayPanel: $('batchGrayPanel'),
   grayTemplate: $('grayOptionsTemplate'),
 };
@@ -2190,6 +2202,8 @@ function setView(view) {
     refreshBatchStatus({ silent: true });
     if (els.batchUpscaleToggle.checked) mountUpscalePanel('batch');
     if (els.batchGrayToggle.checked) mountGrayPanel('batch');
+    applyBatchUpscaleVisibility();
+    applyBatchGrayVisibility();
   } else {
     layoutPage();
     drawOverlay();
@@ -2874,20 +2888,60 @@ function collectUpscaleConfig(kind) {
   };
 }
 
+function updateCollapseButton(button, collapsed) {
+  if (!button) return;
+  button.textContent = collapsed ? 'Mostrar' : 'Ocultar';
+  button.setAttribute('aria-expanded', String(!collapsed));
+}
+
+function applyEditorUpscaleVisibility() {
+  const enabled = els.editorUpscaleToggle.checked;
+  const collapsed = state.collapse.editorUpscale;
+  els.editorUpscaleCollapse.hidden = !enabled;
+  els.editorUpscalePanel.hidden = !enabled || collapsed;
+  els.editorUpscaleDetectRow.hidden = !enabled || collapsed;
+  els.editorUpscaleWork.hidden = !enabled || collapsed;
+  updateCollapseButton(els.editorUpscaleCollapse, collapsed);
+}
+
 function toggleEditorUpscale() {
   const enabled = els.editorUpscaleToggle.checked;
-  els.editorUpscalePanel.hidden = !enabled;
-  els.editorUpscaleDetectRow.hidden = !enabled;
-  els.editorUpscaleWork.hidden = !enabled;
-  if (enabled) mountUpscalePanel('editor');
+  if (enabled) {
+    state.collapse.editorUpscale = false;
+    mountUpscalePanel('editor');
+  }
+  applyEditorUpscaleVisibility();
   updateUpscaleControls('editor');
+}
+
+function toggleEditorUpscaleCollapse() {
+  if (!els.editorUpscaleToggle.checked) return;
+  state.collapse.editorUpscale = !state.collapse.editorUpscale;
+  applyEditorUpscaleVisibility();
+}
+
+function applyBatchUpscaleVisibility() {
+  const enabled = els.batchUpscaleToggle.checked;
+  const collapsed = state.collapse.batchUpscale;
+  els.batchUpscaleCollapseRow.hidden = !enabled;
+  els.batchUpscalePanel.hidden = !enabled || collapsed;
+  updateCollapseButton(els.batchUpscaleCollapse, collapsed);
 }
 
 function toggleBatchUpscale() {
   const enabled = els.batchUpscaleToggle.checked;
-  els.batchUpscalePanel.hidden = !enabled;
-  if (enabled) mountUpscalePanel('batch');
+  if (enabled) {
+    state.collapse.batchUpscale = false;
+    mountUpscalePanel('batch');
+  }
+  applyBatchUpscaleVisibility();
   updateBatchControls();
+}
+
+function toggleBatchUpscaleCollapse() {
+  if (!els.batchUpscaleToggle.checked) return;
+  state.collapse.batchUpscale = !state.collapse.batchUpscale;
+  applyBatchUpscaleVisibility();
 }
 
 function toggleBatchOutput() {
@@ -3182,19 +3236,53 @@ function collectGrayConfig(kind) {
   };
 }
 
+function applyEditorGrayVisibility() {
+  const enabled = els.editorGrayToggle.checked;
+  const collapsed = state.collapse.editorGray;
+  els.editorGrayCollapse.hidden = !enabled;
+  els.editorGrayPanel.hidden = !enabled || collapsed;
+  els.editorGrayWork.hidden = !enabled || collapsed;
+  updateCollapseButton(els.editorGrayCollapse, collapsed);
+}
+
 function toggleEditorGray() {
   const enabled = els.editorGrayToggle.checked;
-  els.editorGrayPanel.hidden = !enabled;
-  els.editorGrayWork.hidden = !enabled;
-  if (enabled) mountGrayPanel('editor');
+  if (enabled) {
+    state.collapse.editorGray = false;
+    mountGrayPanel('editor');
+  }
+  applyEditorGrayVisibility();
   updateGrayControls('editor');
+}
+
+function toggleEditorGrayCollapse() {
+  if (!els.editorGrayToggle.checked) return;
+  state.collapse.editorGray = !state.collapse.editorGray;
+  applyEditorGrayVisibility();
+}
+
+function applyBatchGrayVisibility() {
+  const enabled = els.batchGrayToggle.checked;
+  const collapsed = state.collapse.batchGray;
+  els.batchGrayCollapseRow.hidden = !enabled;
+  els.batchGrayPanel.hidden = !enabled || collapsed;
+  updateCollapseButton(els.batchGrayCollapse, collapsed);
 }
 
 function toggleBatchGray() {
   const enabled = els.batchGrayToggle.checked;
-  els.batchGrayPanel.hidden = !enabled;
-  if (enabled) mountGrayPanel('batch');
+  if (enabled) {
+    state.collapse.batchGray = false;
+    mountGrayPanel('batch');
+  }
+  applyBatchGrayVisibility();
   updateBatchControls();
+}
+
+function toggleBatchGrayCollapse() {
+  if (!els.batchGrayToggle.checked) return;
+  state.collapse.batchGray = !state.collapse.batchGray;
+  applyBatchGrayVisibility();
 }
 
 async function workEditorGray() {
@@ -3251,14 +3339,24 @@ function bindEvents() {
     toggleBatchOutput();
   });
   els.editorUpscaleToggle.addEventListener('change', toggleEditorUpscale);
+  els.editorUpscaleCollapse.addEventListener(
+    'click',
+    toggleEditorUpscaleCollapse,
+  );
   els.editorUpscaleDetect.addEventListener('change', () =>
     updateUpscaleControls('editor'),
   );
   els.editorUpscaleWork.addEventListener('click', workEditorUpscale);
   els.batchUpscaleToggle.addEventListener('change', toggleBatchUpscale);
+  els.batchUpscaleCollapse.addEventListener(
+    'click',
+    toggleBatchUpscaleCollapse,
+  );
   els.editorGrayToggle.addEventListener('change', toggleEditorGray);
+  els.editorGrayCollapse.addEventListener('click', toggleEditorGrayCollapse);
   els.editorGrayWork.addEventListener('click', workEditorGray);
   els.batchGrayToggle.addEventListener('change', toggleBatchGray);
+  els.batchGrayCollapse.addEventListener('click', toggleBatchGrayCollapse);
   els.btnBatchStart.addEventListener('click', startBatch);
   els.btnBatchCancel.addEventListener('click', stopBatch);
   els.btnBatchResume.addEventListener('click', resumeBatch);

@@ -107,10 +107,21 @@
         </div>
 
         <div class="upscale-option">
-          <label class="upscale-toggle" for="editorUpscaleToggle">
-            <input id="editorUpscaleToggle" type="checkbox" />
-            <span>Reescalar (opcional)</span>
-          </label>
+          <div class="option-head">
+            <label class="upscale-toggle" for="editorUpscaleToggle">
+              <input id="editorUpscaleToggle" type="checkbox" />
+              <span>Reescalar (opcional)</span>
+            </label>
+            <button
+              id="editorUpscaleCollapse"
+              class="collapse-btn"
+              type="button"
+              aria-expanded="true"
+              hidden
+            >
+              Ocultar
+            </button>
+          </div>
           <div id="editorUpscalePanel" class="upscale-panel" hidden></div>
           <label id="editorUpscaleDetectRow" class="batch-check" hidden>
             <input id="editorUpscaleDetect" type="checkbox" checked />
@@ -122,10 +133,21 @@
         </div>
 
         <div class="upscale-option">
-          <label class="upscale-toggle" for="editorGrayToggle">
-            <input id="editorGrayToggle" type="checkbox" />
-            <span>Blanco y negro para e-ink (opcional)</span>
-          </label>
+          <div class="option-head">
+            <label class="upscale-toggle" for="editorGrayToggle">
+              <input id="editorGrayToggle" type="checkbox" />
+              <span>Blanco y negro para e-ink (opcional)</span>
+            </label>
+            <button
+              id="editorGrayCollapse"
+              class="collapse-btn"
+              type="button"
+              aria-expanded="true"
+              hidden
+            >
+              Ocultar
+            </button>
+          </div>
           <div id="editorGrayPanel" class="upscale-panel" hidden></div>
           <button id="editorGrayWork" class="btn primary small" type="button" hidden>
             Convertir a blanco y negro
@@ -264,7 +286,30 @@
             </label>
           </div>
 
+          <div id="batchUpscaleCollapseRow" class="options-collapse-row" hidden>
+            <span>Opciones de reescalado</span>
+            <button
+              id="batchUpscaleCollapse"
+              class="collapse-btn"
+              type="button"
+              aria-expanded="true"
+            >
+              Ocultar
+            </button>
+          </div>
           <div id="batchUpscalePanel" class="upscale-panel" hidden></div>
+
+          <div id="batchGrayCollapseRow" class="options-collapse-row" hidden>
+            <span>Opciones de blanco y negro</span>
+            <button
+              id="batchGrayCollapse"
+              class="collapse-btn"
+              type="button"
+              aria-expanded="true"
+            >
+              Ocultar
+            </button>
+          </div>
           <div id="batchGrayPanel" class="upscale-panel" hidden></div>
 
           <div class="batch-actions">

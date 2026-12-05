@@ -15,6 +15,12 @@ proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Perfiles integrados de Kindle y Kobo (solo lectura) y perfiles
   personalizados editables y persistentes.
 - Opción de reescalar en el editor sin volver a detectar los paneles.
+- Los bloques de opciones de reescalado y blanco y negro se pueden colapsar
+  sin desactivar la casilla correspondiente.
+- Los logs del editor distinguen la detección de viñetas (CPU/XNNPACK) del
+  reescalado y muestran el adaptador Vulkan que usa el upscaler
+  (`[upscale] GPU: … · Vulkan`). El módulo de reescalado expone además una
+  sonda de GPU opcional que no procesa páginas reales.
 
 ## [0.1.0] - 2026-12-04
 

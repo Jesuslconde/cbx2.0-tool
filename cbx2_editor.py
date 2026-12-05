@@ -2960,6 +2960,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"  Detección ML: {'disponible' if can_detect else 'no disponible'}",
         flush=True,
     )
+    if can_detect:
+        print(
+            f"  [detección] CPU (XNNPACK, {max(1, app.threads)} hilos)",
+            flush=True,
+        )
+    try:
+        upscale_info = inspect_model_dir(app.upscale_model_dir, probe_gpu=True)
+    except Exception as exc:  # defensive: the probe must not block the editor
+        print(f"  [upscale] No se pudo comprobar la GPU: {exc}", file=sys.stderr)
+    else:
+        if not upscale_info["ok"]:
+            print("  [upscale] modelo no configurado", flush=True)
+        else:
+            gpu = upscale_info.get("gpu") or {}
+            if gpu.get("ok"):
+                print(
+                    f"  [upscale] GPU: {gpu['adapter']} · Vulkan",
+                    flush=True,
+                )
+            else:
+                print(
+                    "  [upscale] GPU no detectada: "
+                    f"{gpu.get('error') or 'sin detalles'}",
+                    file=sys.stderr,
+                )
     print("  Ctrl+C para detener.", flush=True)
 
     if not args.no_browser:

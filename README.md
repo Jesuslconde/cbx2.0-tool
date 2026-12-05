@@ -226,6 +226,10 @@ cómics (CBZ, CBR, ZIP, RAR o PDF) que haya en una carpeta, sin abrirlos uno a u
    archivo. Con **Parar** el lote se detiene al terminar el cómic en curso y
    queda en pausa; con **Reanudar** continúa desde el primer cómic pendiente.
 
+En el editor y en el lote, los bloques de opciones de reescalado y blanco y
+negro se pueden plegar con **Ocultar** sin desmarcar la casilla; con **Mostrar**
+vuelven a aparecer. Las opciones plegadas se siguen aplicando.
+
 El lote se ejecuta en el servidor local, no en la pestaña del navegador: puedes
 cerrar la ventana y seguirá trabajando. Su estado se guarda en
 `~/.local/state/cbx2-tool/batch.json` (o en `%LOCALAPPDATA%\cbx2-tool\batch.json`
@@ -301,6 +305,18 @@ de los paneles son normalizadas, así que siguen siendo válidas).
 
 El reescalado necesita una GPU con **Vulkan** para ejecutar el modelo NCNN. La
 descarga del modelo requiere conexión a Internet; el resto del editor no.
+
+Al arrancar, el editor muestra qué backend usa cada etapa:
+
+```text
+[detección] CPU (XNNPACK, 4 hilos)
+[upscale] GPU: AMD Radeon RX 6800 (RADV NAVI21) · Vulkan
+```
+
+El mensaje `Created TensorFlow Lite XNNPACK delegate for CPU` pertenece a la
+**detección de viñetas**, no al reescalado. El upscaler es un proceso aparte y
+usa la GPU mediante Vulkan; la CPU sigue participando en la carga/guardado de
+imágenes, en el blend Lanczos y en la codificación final.
 
 ### Blanco y negro para e-ink (opcional)
 
