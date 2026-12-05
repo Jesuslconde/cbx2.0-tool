@@ -60,6 +60,11 @@ const state = {
     editor: { mounted: false, els: null, model: null, download: null, timer: null },
     batch: { mounted: false, els: null, model: null, download: null, timer: null },
   },
+  gray: {
+    profiles: null,
+    editor: { mounted: false, els: null },
+    batch: { mounted: false, els: null },
+  },
 };
 
 const els = {
@@ -147,10 +152,18 @@ const els = {
   batchList: $('batchList'),
   editorUpscaleToggle: $('editorUpscaleToggle'),
   editorUpscalePanel: $('editorUpscalePanel'),
+  editorUpscaleDetectRow: $('editorUpscaleDetectRow'),
+  editorUpscaleDetect: $('editorUpscaleDetect'),
   editorUpscaleWork: $('editorUpscaleWork'),
   batchUpscaleToggle: $('batchUpscaleToggle'),
   batchUpscalePanel: $('batchUpscalePanel'),
   upscaleTemplate: $('upscaleOptionsTemplate'),
+  editorGrayToggle: $('editorGrayToggle'),
+  editorGrayPanel: $('editorGrayPanel'),
+  editorGrayWork: $('editorGrayWork'),
+  batchGrayToggle: $('batchGrayToggle'),
+  batchGrayPanel: $('batchGrayPanel'),
+  grayTemplate: $('grayOptionsTemplate'),
 };
 
 function showToast(message, type = 'info', duration = 2600) {
@@ -403,6 +416,7 @@ async function applySession(session, pageIndex = 0) {
   }
   updateBatchControls();
   updateUpscaleControls('editor');
+  updateGrayControls('editor');
 
   if (!session.comic || !session.pages.length) {
     state.page = null;
@@ -2175,6 +2189,7 @@ function setView(view) {
   if (batch) {
     refreshBatchStatus({ silent: true });
     if (els.batchUpscaleToggle.checked) mountUpscalePanel('batch');
+    if (els.batchGrayToggle.checked) mountGrayPanel('batch');
   } else {
     layoutPage();
     drawOverlay();
@@ -2218,6 +2233,7 @@ function updateBatchControls() {
   const group = state.upscale.batch;
   const upscaleOk = !upscaleOn || !!group.model?.ok;
   const downloading = !!(upscaleOn && group.download?.canCancel);
+  const grayOn = !!els.batchGrayToggle.checked;
   const inPlace = !!els.batchInPlace.checked;
   const outputOn = !!els.batchOutputToggle.checked && !inPlace;
   const hasOutput = !!els.batchOutputDir.value.trim();
@@ -2229,6 +2245,7 @@ function updateBatchControls() {
   els.batchRtl.disabled = locked;
   els.batchExtensions.disabled = locked;
   els.batchUpscaleToggle.disabled = locked;
+  els.batchGrayToggle.disabled = locked;
   els.batchOutputToggle.disabled = locked || inPlace;
   els.batchOutputDir.disabled = locked || !outputOn;
   els.btnBatchOutputBrowse.disabled = locked || !outputOn;
@@ -2259,9 +2276,13 @@ function updateBatchControls() {
     (outputOn && !hasOutput);
   els.btnBatchStart.textContent = state.batch.startInFlight
     ? 'Iniciando…'
-    : upscaleOn
-      ? 'Reescalar y detectar'
-      : 'Iniciar detección';
+    : upscaleOn && grayOn
+      ? 'Reescalar, convertir y detectar'
+      : upscaleOn
+        ? 'Reescalar y detectar'
+        : grayOn
+          ? 'Convertir y detectar'
+          : 'Iniciar detección';
   els.btnBatchCancel.hidden = !busy;
   els.btnBatchCancel.disabled = !busy || job.status === 'pausing';
   els.btnBatchCancel.textContent =
@@ -2285,14 +2306,21 @@ function updateBatchControls() {
     els.batchHint.textContent =
       'Elige una carpeta y pulsa «Iniciar detección».';
   } else if (!job) {
-    const action = upscaleOn
-      ? 'Se reescalarán y detectarán'
-      : 'Se detectarán';
+    const steps = [
+      upscaleOn ? 'reescalarán' : null,
+      grayOn ? 'convertirán a blanco y negro' : null,
+      'detectarán',
+    ].filter(Boolean);
+    const action =
+      steps.length === 1
+        ? `Se ${steps[0]}`
+        : `Se ${steps.slice(0, -1).join(', ')} y ${steps[steps.length - 1]}`;
     const destination = outputOn
       ? ` y se guardarán en ${els.batchOutputDir.value.trim()}`
       : '';
     els.batchHint.textContent = `${action} los cómics de ${els.batchFolder.value.trim()}${destination}.`;
   }
+  updateGrayControls('batch');
 }
 
 function renderBatchList(job) {
@@ -2474,6 +2502,8 @@ async function startBatch() {
     showToast('El modelo de reescalado no está listo.', 'error', 3200);
     return;
   }
+  const grayOn = !!els.batchGrayToggle.checked;
+  const grayConfig = grayOn ? collectGrayConfig('batch') : null;
   state.batch.startInFlight = true;
   updateBatchControls();
   try {
@@ -2489,6 +2519,7 @@ async function startBatch() {
         upscale: upscaleOn
           ? { enabled: true, ...upscaleConfig }
           : { enabled: false },
+        gray: grayOn ? { enabled: true, ...grayConfig } : { enabled: false },
       },
     });
     state.batch.notified = null;
@@ -2822,6 +2853,9 @@ function updateUpscaleControls(kind) {
   group.els.modelDownload.disabled = locked || !group.model?.downloadSupported;
   if (kind === 'editor') {
     els.editorUpscaleWork.disabled = !modelOk || !state.session?.comic;
+    els.editorUpscaleWork.textContent = els.editorUpscaleDetect.checked
+      ? 'Reescalar y detectar'
+      : 'Solo reescalar';
   }
   if (kind === 'batch') updateBatchControls();
 }
@@ -2843,6 +2877,7 @@ function collectUpscaleConfig(kind) {
 function toggleEditorUpscale() {
   const enabled = els.editorUpscaleToggle.checked;
   els.editorUpscalePanel.hidden = !enabled;
+  els.editorUpscaleDetectRow.hidden = !enabled;
   els.editorUpscaleWork.hidden = !enabled;
   if (enabled) mountUpscalePanel('editor');
   updateUpscaleControls('editor');
@@ -2871,9 +2906,14 @@ async function workEditorUpscale() {
     showToast('El modelo de reescalado no está listo.', 'error', 3200);
     return;
   }
+  const detect = els.editorUpscaleDetect.checked;
   if (
     !window.confirm(
-      `Se reescalarán todas las páginas del cómic abierto y después se detectarán de nuevo los paneles. Los paneles actuales se sustituirán y el resultado se guardará en ${
+      `Se reescalarán todas las páginas del cómic abierto. ${
+        detect
+          ? 'Después se detectarán de nuevo los paneles y se sustituirán los actuales.'
+          : 'Se conservarán los paneles actuales.'
+      } El resultado se guardará en ${
         state.session.inPlace
           ? 'el archivo original'
           : basename(state.session.output || 'el archivo de salida')
@@ -2887,17 +2927,312 @@ async function workEditorUpscale() {
   try {
     const session = await api('/api/upscale/session', {
       method: 'POST',
-      body: collectUpscaleConfig('editor'),
+      body: { ...collectUpscaleConfig('editor'), detect },
     });
     await applyDetectedSession(session, {
       pageIndex: 0,
-      notify: 'Cómic reescalado.',
+      notify: detect ? 'Cómic reescalado.' : 'Cómic reescalado sin detectar paneles.',
     });
   } catch (error) {
     showToast(`No se pudo reescalar: ${error.message}`, 'error', 7000);
   } finally {
-    els.editorUpscaleWork.disabled = false;
-    els.editorUpscaleWork.textContent = 'Reescalar y detectar';
+    els.editorUpscaleWork.textContent = '';
+    updateUpscaleControls('editor');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* E-ink grayscale (optional, inside Editor and Lote)                  */
+/* ------------------------------------------------------------------ */
+
+function grayGroup(kind) {
+  return state.gray[kind];
+}
+
+function grayProfiles() {
+  return state.gray.profiles?.profiles || [];
+}
+
+function findGrayProfile(id) {
+  return grayProfiles().find((profile) => profile.id === id) || null;
+}
+
+function mountGrayPanel(kind) {
+  const group = grayGroup(kind);
+  if (!group || group.mounted) return group?.els || null;
+  const host = kind === 'editor' ? els.editorGrayPanel : els.batchGrayPanel;
+  if (!host || !els.grayTemplate) return null;
+  host.appendChild(els.grayTemplate.content.cloneNode(true));
+  const q = (role) => host.querySelector(`[data-role="${role}"]`);
+  group.els = {
+    profile: q('grayProfile'),
+    levels: q('grayLevels'),
+    width: q('grayWidth'),
+    height: q('grayHeight'),
+    hint: q('grayHint'),
+    customRow: q('grayCustomRow'),
+    name: q('grayName'),
+    save: q('graySave'),
+    remove: q('grayDelete'),
+  };
+  group.mounted = true;
+  bindGrayPanel(kind, group.els);
+  loadGrayProfiles(kind);
+  return group.els;
+}
+
+function bindGrayPanel(kind, group) {
+  group.profile.addEventListener('change', () => applyGrayProfile(kind));
+  for (const element of [group.levels, group.width, group.height]) {
+    element.addEventListener('input', () => updateGrayControls(kind));
+  }
+  group.name.addEventListener('input', () => updateGrayControls(kind));
+  group.save.addEventListener('click', () => saveGrayProfile(kind));
+  group.remove.addEventListener('click', () => deleteGrayProfile(kind));
+  updateGrayControls(kind);
+}
+
+async function loadGrayProfiles(kind, force = false) {
+  const group = grayGroup(kind);
+  if (!group?.els) return;
+  if (state.gray.profiles && !force) {
+    renderGrayProfiles(kind);
+    return;
+  }
+  try {
+    const data = await api('/api/gray/profiles');
+    state.gray.profiles = data;
+    for (const target of ['editor', 'batch']) {
+      if (state.gray[target].mounted) renderGrayProfiles(target);
+    }
+  } catch (error) {
+    group.els.hint.textContent = `No se pudieron cargar los perfiles: ${error.message}`;
+  }
+}
+
+function grayOption(value, label) {
+  const option = document.createElement('option');
+  option.value = value;
+  option.textContent = label;
+  return option;
+}
+
+function renderGrayProfiles(kind, preferredId = null) {
+  const group = grayGroup(kind);
+  if (!group?.els) return;
+  const select = group.els.profile;
+  const previous = preferredId || select.value || 'custom';
+  const profiles = grayProfiles();
+  select.innerHTML = '';
+  select.appendChild(grayOption('custom', 'Personalizado'));
+  const builtins = profiles.filter((profile) => profile.builtin);
+  const customs = profiles.filter((profile) => !profile.builtin);
+  if (builtins.length) {
+    const section = document.createElement('optgroup');
+    section.label = 'Perfiles integrados';
+    for (const profile of builtins) {
+      section.appendChild(grayOption(profile.id, profile.name));
+    }
+    select.appendChild(section);
+  }
+  if (customs.length) {
+    const section = document.createElement('optgroup');
+    section.label = 'Perfiles propios';
+    for (const profile of customs) {
+      section.appendChild(grayOption(profile.id, profile.name));
+    }
+    select.appendChild(section);
+  }
+  const ids = new Set(['custom', ...profiles.map((profile) => profile.id)]);
+  select.value = ids.has(previous) ? previous : 'custom';
+  applyGrayProfile(kind);
+}
+
+function applyGrayProfile(kind) {
+  const group = grayGroup(kind);
+  if (!group?.els) return;
+  const selected = group.els.profile.value;
+  const profile = selected === 'custom' ? null : findGrayProfile(selected);
+  if (profile) {
+    group.els.levels.value = String(profile.levels);
+    group.els.width.value = String(profile.maxWidth || 0);
+    group.els.height.value = String(profile.maxHeight || 0);
+    group.els.name.value = profile.builtin ? '' : profile.name;
+    const resolution =
+      profile.maxWidth || profile.maxHeight
+        ? ' La imagen solo se reduce si es mayor que la pantalla.'
+        : ' Se mantiene la resolución original.';
+    group.els.hint.textContent = `${profile.description || profile.name}.${resolution}`;
+  } else {
+    group.els.name.value = '';
+    group.els.hint.textContent =
+      '0 = mantener la resolución original. La reducción usa promedio de área gamma-correcto y enfoque suave.';
+  }
+  const editable = !profile || !profile.builtin;
+  group.els.customRow.hidden = !editable;
+  group.els.save.textContent =
+    profile && !profile.builtin ? 'Actualizar perfil' : 'Crear perfil';
+  group.els.remove.hidden = !(profile && !profile.builtin);
+  updateGrayControls(kind);
+}
+
+function updateGrayControls(kind) {
+  const group = grayGroup(kind);
+  if (!group?.els) return;
+  const profileId = group.els.profile.value;
+  const profile = profileId === 'custom' ? null : findGrayProfile(profileId);
+  const builtin = !!profile?.builtin;
+  const job = state.batch.job;
+  const batchLocked = !!(
+    (job && (job.canPause || job.canCancel)) ||
+    state.batch.startInFlight ||
+    state.batch.resumeInFlight
+  );
+  const locked = kind === 'batch' ? batchLocked : false;
+  group.els.profile.disabled = locked;
+  group.els.levels.disabled = locked || builtin;
+  group.els.width.disabled = locked || builtin;
+  group.els.height.disabled = locked || builtin;
+  group.els.name.disabled = locked || builtin;
+  group.els.save.disabled = locked || builtin || !group.els.name.value.trim();
+  group.els.remove.disabled = locked || builtin;
+  if (kind === 'editor') {
+    els.editorGrayWork.disabled = !state.session?.comic;
+  }
+}
+
+async function saveGrayProfile(kind) {
+  const group = grayGroup(kind);
+  if (!group?.els) return;
+  const name = group.els.name.value.trim();
+  if (!name) {
+    showToast('Escribe un nombre para el perfil.', 'error', 3000);
+    group.els.name.focus();
+    return;
+  }
+  const selected = group.els.profile.value;
+  const existing = selected === 'custom' ? null : findGrayProfile(selected);
+  if (existing?.builtin) {
+    showToast('Los perfiles integrados no se pueden modificar.', 'error', 3600);
+    return;
+  }
+  const profile = {
+    name,
+    levels: clamp(Number(group.els.levels.value) || 16, 2, 256),
+    maxWidth: clamp(Number(group.els.width.value) || 0, 0, 10000),
+    maxHeight: clamp(Number(group.els.height.value) || 0, 0, 10000),
+  };
+  if (existing) profile.id = existing.id;
+  group.els.save.disabled = true;
+  try {
+    const data = await api('/api/gray/profiles/save', {
+      method: 'POST',
+      body: { profile },
+    });
+    state.gray.profiles = data;
+    const savedId = data.saved?.id || 'custom';
+    for (const target of ['editor', 'batch']) {
+      if (state.gray[target].mounted) {
+        renderGrayProfiles(target, target === kind ? savedId : null);
+      }
+    }
+    showToast('Perfil guardado.', 'success');
+  } catch (error) {
+    showToast(`No se pudo guardar el perfil: ${error.message}`, 'error', 5000);
+  } finally {
+    updateGrayControls(kind);
+  }
+}
+
+async function deleteGrayProfile(kind) {
+  const group = grayGroup(kind);
+  const selected = group?.els?.profile.value;
+  const profile = selected && selected !== 'custom' ? findGrayProfile(selected) : null;
+  if (!profile || profile.builtin) return;
+  if (!window.confirm(`¿Eliminar el perfil «${profile.name}»?`)) return;
+  try {
+    const data = await api('/api/gray/profiles/delete', {
+      method: 'POST',
+      body: { id: profile.id },
+    });
+    state.gray.profiles = data;
+    for (const target of ['editor', 'batch']) {
+      if (state.gray[target].mounted) {
+        renderGrayProfiles(target, target === kind ? 'custom' : null);
+      }
+    }
+    showToast('Perfil eliminado.');
+  } catch (error) {
+    showToast(`No se pudo eliminar el perfil: ${error.message}`, 'error', 5000);
+  }
+}
+
+function collectGrayConfig(kind) {
+  const group = grayGroup(kind);
+  if (!group?.els) {
+    return { profileId: null, levels: 16, maxWidth: 0, maxHeight: 0 };
+  }
+  const selected = group.els.profile.value;
+  const profile = selected === 'custom' ? null : findGrayProfile(selected);
+  return {
+    profileId: profile ? profile.id : null,
+    levels: clamp(Number(group.els.levels.value) || 16, 2, 256),
+    maxWidth: clamp(Number(group.els.width.value) || 0, 0, 10000),
+    maxHeight: clamp(Number(group.els.height.value) || 0, 0, 10000),
+  };
+}
+
+function toggleEditorGray() {
+  const enabled = els.editorGrayToggle.checked;
+  els.editorGrayPanel.hidden = !enabled;
+  els.editorGrayWork.hidden = !enabled;
+  if (enabled) mountGrayPanel('editor');
+  updateGrayControls('editor');
+}
+
+function toggleBatchGray() {
+  const enabled = els.batchGrayToggle.checked;
+  els.batchGrayPanel.hidden = !enabled;
+  if (enabled) mountGrayPanel('batch');
+  updateBatchControls();
+}
+
+async function workEditorGray() {
+  if (!state.session?.comic) {
+    showToast('Abre un cómic antes de convertirlo.', 'error', 3000);
+    return;
+  }
+  if (
+    !window.confirm(
+      `Se convertirán todas las páginas del cómic abierto a blanco y negro y se guardará en ${
+        state.session.inPlace
+          ? 'el archivo original'
+          : basename(state.session.output || 'el archivo de salida')
+      }. Los paneles detectados se conservan. ¿Continuar?`,
+    )
+  ) {
+    return;
+  }
+  els.editorGrayWork.disabled = true;
+  els.editorGrayWork.textContent = 'Convirtiendo…';
+  try {
+    const session = await api('/api/gray/session', {
+      method: 'POST',
+      body: collectGrayConfig('editor'),
+    });
+    await applyDetectedSession(session, {
+      pageIndex: 0,
+      notify: 'Cómic convertido a blanco y negro.',
+    });
+  } catch (error) {
+    showToast(
+      `No se pudo convertir a blanco y negro: ${error.message}`,
+      'error',
+      7000,
+    );
+  } finally {
+    els.editorGrayWork.disabled = false;
+    els.editorGrayWork.textContent = 'Convertir a blanco y negro';
   }
 }
 
@@ -2916,8 +3251,14 @@ function bindEvents() {
     toggleBatchOutput();
   });
   els.editorUpscaleToggle.addEventListener('change', toggleEditorUpscale);
+  els.editorUpscaleDetect.addEventListener('change', () =>
+    updateUpscaleControls('editor'),
+  );
   els.editorUpscaleWork.addEventListener('click', workEditorUpscale);
   els.batchUpscaleToggle.addEventListener('change', toggleBatchUpscale);
+  els.editorGrayToggle.addEventListener('change', toggleEditorGray);
+  els.editorGrayWork.addEventListener('click', workEditorGray);
+  els.batchGrayToggle.addEventListener('change', toggleBatchGray);
   els.btnBatchStart.addEventListener('click', startBatch);
   els.btnBatchCancel.addEventListener('click', stopBatch);
   els.btnBatchResume.addEventListener('click', resumeBatch);

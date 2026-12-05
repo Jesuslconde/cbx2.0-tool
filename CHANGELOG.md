@@ -5,6 +5,17 @@ Todos los cambios relevantes de este proyecto se documentan aquí.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el
 proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Añadido
+
+- Conversión opcional de cómics a blanco y negro para pantallas e-ink, en el
+  editor y en los lotes, con niveles de gris configurables y reducción de
+  resolución mediante promedio de área gamma-correcto.
+- Perfiles integrados de Kindle y Kobo (solo lectura) y perfiles
+  personalizados editables y persistentes.
+- Opción de reescalar en el editor sin volver a detectar los paneles.
+
 ## [0.1.0] - 2026-12-04
 
 Primera versión pública.

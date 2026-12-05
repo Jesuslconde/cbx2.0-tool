@@ -112,8 +112,23 @@
             <span>Reescalar (opcional)</span>
           </label>
           <div id="editorUpscalePanel" class="upscale-panel" hidden></div>
+          <label id="editorUpscaleDetectRow" class="batch-check" hidden>
+            <input id="editorUpscaleDetect" type="checkbox" checked />
+            <span>Detectar paneles después de reescalar</span>
+          </label>
           <button id="editorUpscaleWork" class="btn primary small" type="button" hidden>
             Reescalar y detectar
+          </button>
+        </div>
+
+        <div class="upscale-option">
+          <label class="upscale-toggle" for="editorGrayToggle">
+            <input id="editorGrayToggle" type="checkbox" />
+            <span>Blanco y negro para e-ink (opcional)</span>
+          </label>
+          <div id="editorGrayPanel" class="upscale-panel" hidden></div>
+          <button id="editorGrayWork" class="btn primary small" type="button" hidden>
+            Convertir a blanco y negro
           </button>
         </div>
 
@@ -243,9 +258,14 @@
               <input id="batchUpscaleToggle" type="checkbox" />
               <span>Reescalar antes de detectar</span>
             </label>
+            <label class="batch-check">
+              <input id="batchGrayToggle" type="checkbox" />
+              <span>Convertir a blanco y negro (e-ink)</span>
+            </label>
           </div>
 
           <div id="batchUpscalePanel" class="upscale-panel" hidden></div>
+          <div id="batchGrayPanel" class="upscale-panel" hidden></div>
 
           <div class="batch-actions">
             <button id="btnBatchStart" class="btn primary" type="button">
@@ -386,6 +406,62 @@
         </div>
       </section>
     </div>
+
+    <template id="grayOptionsTemplate">
+      <div class="upscale-options-inner gray-options-inner">
+        <label class="batch-field">
+          <span>Perfil de dispositivo</span>
+          <select data-role="grayProfile" class="page-select"></select>
+        </label>
+
+        <div class="batch-options upscale-options">
+          <label class="batch-field">
+            <span>Niveles de gris</span>
+            <select data-role="grayLevels" class="page-select">
+              <option value="2">2 · blanco y negro puro</option>
+              <option value="4">4 niveles</option>
+              <option value="8">8 niveles</option>
+              <option value="16" selected>16 niveles (e-ink)</option>
+              <option value="32">32 niveles</option>
+              <option value="64">64 niveles</option>
+              <option value="256">256 · escala completa</option>
+            </select>
+          </label>
+          <label class="batch-field">
+            <span>Ancho máximo (px)</span>
+            <input data-role="grayWidth" type="number" min="0" max="10000" value="0" />
+          </label>
+          <label class="batch-field">
+            <span>Alto máximo (px)</span>
+            <input data-role="grayHeight" type="number" min="0" max="10000" value="0" />
+          </label>
+        </div>
+
+        <p data-role="grayHint" class="batch-hint"></p>
+
+        <div data-role="grayCustomRow" class="gray-custom-row">
+          <label class="batch-field">
+            <span>Nombre del perfil personalizado</span>
+            <div class="batch-field-row">
+              <input
+                data-role="grayName"
+                type="text"
+                maxlength="80"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="Mi lector"
+              />
+              <button data-role="graySave" class="btn secondary" type="button">
+                Crear perfil
+              </button>
+              <button data-role="grayDelete" class="btn ghost" type="button" hidden>
+                Eliminar perfil
+              </button>
+            </div>
+          </label>
+        </div>
+      </div>
+    </template>
 
     <template id="upscaleOptionsTemplate">
       <div class="upscale-options-inner">

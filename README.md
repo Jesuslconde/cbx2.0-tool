@@ -217,9 +217,12 @@ cómics (CBZ, CBR, ZIP, RAR o PDF) que haya en una carpeta, sin abrirlos uno a u
 3. Elige si quieres **guardar sobre el original**, **sobrescribir salidas
    existentes** y/o usar el perfil **manga (derecha-izquierda)**. Si marcas
    **Reescalar antes de detectar**, se muestran las opciones de reescalado y cada
-   cómic se reescala antes de detectar sus paneles.
-4. Pulsa **Iniciar detección** (o **Reescalar y detectar** si activaste el
-   reescalado). La lista muestra el progreso por cómic y los errores de cada
+   cómic se reescala antes de detectar sus paneles. Si marcas **Convertir a
+   blanco y negro (e-ink)** se muestran los perfiles de lector y la conversión se
+   aplica antes de la detección (después del reescalado, si ambos están activos).
+4. Pulsa **Iniciar detección** (el botón cambia a **Reescalar y detectar**,
+   **Convertir y detectar** o **Reescalar, convertir y detectar** según las
+   opciones). La lista muestra el progreso por cómic y los errores de cada
    archivo. Con **Parar** el lote se detiene al terminar el cómic en curso y
    queda en pausa; con **Reanudar** continúa desde el primer cómic pendiente.
 
@@ -242,6 +245,8 @@ a mano en cada apartado.
   Aparecerán las opciones y el botón **Reescalar y detectar**. Al pulsarlo se
   reescalan todas las páginas del cómic abierto y, al terminar, se detectan los
   paneles sobre el resultado. Si había una detección en curso, se detiene antes.
+  Si desmarcas **Detectar paneles después de reescalar**, el botón pasa a
+  **Solo reescalar** y se conservan los paneles que ya tuviera el cómic.
 - **Lote**: marca **Reescalar antes de detectar**. El botón pasa a
   **Reescalar y detectar** y, por cada cómic, primero se reescala y después se
   detectan los paneles.
@@ -296,6 +301,43 @@ de los paneles son normalizadas, así que siguen siendo válidas).
 
 El reescalado necesita una GPU con **Vulkan** para ejecutar el modelo NCNN. La
 descarga del modelo requiere conexión a Internet; el resto del editor no.
+
+### Blanco y negro para e-ink (opcional)
+
+La conversión a blanco y negro también es opcional y está pensada para leer
+cómics en pantallas de tinta electrónica. Al igual que el reescalado, se activa
+a mano:
+
+- **Editor**: marca **Blanco y negro para e-ink (opcional)** y pulsa **Convertir
+  a blanco y negro**. Se convierten todas las páginas del cómic abierto, se
+  conservan los paneles ya detectados y las páginas sin metadatos se detectan al
+  terminar.
+- **Lote**: marca **Convertir a blanco y negro (e-ink)**. La conversión se
+  aplica a cada cómic antes de detectar sus paneles. Si también activas el
+  reescalado, primero se reescala y luego se convierte.
+
+Opciones de la conversión:
+
+| Opción | Descripción |
+|---|---|
+| **Perfil de dispositivo** | Perfiles integrados de Kindle y Kobo con sus niveles de gris y resolución. Son de solo lectura. |
+| **Niveles de gris** | 2 (blanco y negro puro), 4, 8, 16 (el habitual en e-ink), 32, 64 o 256. |
+| **Ancho/alto máximo** | Resolución máxima en píxeles. La imagen solo se reduce si es mayor; nunca se amplía. `0` mantiene ese lado. |
+
+Los perfiles integrados incluyen Kindle básico, Paperwhite, Oasis, Scribe y
+varios Kobo (Clara, Libra, Sage/Forma y Elipsa). Además puedes crear perfiles
+personalizados con el nombre y los valores que quieras: se pueden editar y
+eliminar desde el mismo panel. Los perfiles propios se guardan en
+`~/.config/cbx2-tool/gray-profiles.json` (o en
+`%APPDATA%\cbx2-tool\gray-profiles.json` en Windows) y también puedes cambiar
+esa ruta con `--gray-profiles RUTA` o la variable `CBX2_GRAY_PROFILES`.
+
+La conversión usa la luminancia de la imagen y reduce la resolución con un
+promedio de área en espacio lineal (gamma correcta), que no crea halos alrededor
+de las líneas, seguido de un `unsharp` suave para recuperar contraste. Las
+páginas se guardan como PNG: 1 bit cuando se eligen 2 niveles y 8 bits en el
+resto, actualizando `page`, `width` y `height` de los metadatos CBXY sin tocar
+las coordenadas normalizadas de los paneles.
 
 ### Explorador de archivos
 

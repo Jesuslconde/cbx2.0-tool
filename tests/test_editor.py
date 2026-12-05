@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -360,6 +361,135 @@ class EditorAppTest(unittest.TestCase):
         )
         page = app.require_session().get_page(0)
         self.assertEqual([{"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8}], page["panels"])
+
+    def test_gray_session_converts_open_comic_and_keeps_panels(self) -> None:
+        app = self.make_app()
+        app.open_comic(str(self.comic_one))
+        panels = [{"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8}]
+
+        payload = app.gray_session(levels=4, max_width=200, max_height=300)
+
+        output = Path(payload["output"])
+        self.assertTrue(output.is_file())
+        with zipfile.ZipFile(output) as archive:
+            self.assertIn("page-001.png", archive.namelist())
+            document = json.loads(archive.read("cbxy/page-001.json"))
+            with Image.open(io.BytesIO(archive.read("page-001.png"))) as image:
+                self.assertEqual((200, 300), image.size)
+                self.assertTrue(
+                    set(image.getdata()).issubset({0, 85, 170, 255})
+                )
+        self.assertEqual((200, 300), (document["width"], document["height"]))
+        self.assertEqual("page-001.png", document["page"])
+        self.assertEqual(panels, document["panels"])
+        page = app.require_session().get_page(0)
+        self.assertEqual((200, 300), (page["width"], page["height"]))
+        self.assertEqual(panels, page["panels"])
+
+    def test_gray_profiles_are_managed_by_the_app(self) -> None:
+        profiles_path = self.root / "gray-profiles.json"
+        app = EditorApp(
+            None, None, model_path=None, gray_profiles_path=profiles_path
+        )
+        self.apps.append(app)
+
+        payload = app.gray_profiles_payload()
+        self.assertTrue(
+            any(profile["id"] == "kindle-paperwhite" for profile in payload["profiles"])
+        )
+
+        with self.assertRaises(EditorError) as context:
+            app.save_gray_profile(
+                {
+                    "id": "kindle-paperwhite",
+                    "name": "Modificado",
+                    "levels": 4,
+                }
+            )
+        self.assertEqual(422, context.exception.status)
+
+        result = app.save_gray_profile(
+            {
+                "name": "Mi lector",
+                "levels": 8,
+                "maxWidth": 800,
+                "maxHeight": 1200,
+            }
+        )
+        saved = result["saved"]
+        self.assertFalse(saved["builtin"])
+        self.assertTrue(profiles_path.is_file())
+        with self.assertRaises(EditorError) as context:
+            app.delete_gray_profile("kindle-paperwhite")
+        self.assertEqual(422, context.exception.status)
+        self.assertTrue(app.delete_gray_profile(saved["id"])["profiles"])
+        self.assertFalse(
+            any(
+                profile["id"] == saved["id"]
+                for profile in app.gray_profiles_payload()["profiles"]
+            )
+        )
+
+    def test_batch_accepts_gray_options(self) -> None:
+        model = self.root / "fake.tflite"
+        model.write_bytes(b"model")
+        app = EditorApp(None, None, model_path=model)
+        self.apps.append(app)
+
+        with patch("cbx2_editor.MangaPanelDetector"), patch(
+            "cbx2_editor.gray_comic", return_value=1
+        ) as gray, patch("cbx2_editor.process_comic", return_value=1):
+            started = app.start_batch(
+                str(self.root),
+                gray={
+                    "enabled": True,
+                    "levels": 8,
+                    "maxWidth": 800,
+                    "maxHeight": 1200,
+                },
+            )
+            self.assertEqual(
+                {"levels": 8, "maxWidth": 800, "maxHeight": 1200},
+                started["gray"],
+            )
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "completed":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not finish")
+
+        self.assertEqual(2, gray.call_count)
+        self.assertEqual(2, snapshot["success"])
+
+    def test_upscale_session_can_skip_detection(self) -> None:
+        app = self.make_app()
+        app.open_comic(str(self.comic_one))
+        output = Path(app.session_payload()["output"])
+        model = {
+            "ok": True,
+            "path": str(self.root),
+            "binary": "/bin/false",
+            "modelsDir": str(self.root),
+            "models": [],
+            "blendModels": ["fake"],
+            "defaultModel": "fake",
+        }
+
+        def fake_upscale(source, target, config, info, **kwargs):
+            shutil.copyfile(source, target)
+            return 1
+
+        with patch(
+            "cbx2_editor.inspect_model_dir", return_value=model
+        ), patch("cbx2_editor.upscale_comic", side_effect=fake_upscale):
+            payload = app.upscale_session(model_name="fake", detect=False)
+
+        self.assertTrue(output.is_file())
+        self.assertEqual("idle", payload["detection"]["state"])
+        self.assertTrue(payload["pages"][0]["hasMetadata"])
 
     def test_pdf_is_listed_and_opened_as_cbz(self) -> None:
         pdf = self.root / "manga.pdf"
@@ -828,6 +958,60 @@ class HttpApiTest(unittest.TestCase):
         )
         self.assertEqual(200, status)
         self.assertTrue(export.is_file())
+
+    def test_gray_profiles_endpoint(self) -> None:
+        status, payload = self.request("/api/gray/profiles")
+        self.assertEqual(200, status)
+        self.assertTrue(
+            any(profile["builtin"] for profile in payload["profiles"])
+        )
+        self.assertTrue(
+            any(profile["id"] == "kobo-libra" for profile in payload["profiles"])
+        )
+
+        status, payload = self.request(
+            "/api/gray/profiles/save",
+            "POST",
+            {"profile": {"name": "Mi lector", "levels": 8, "maxWidth": 200}},
+            {"X-Editor": "cbxy"},
+        )
+        self.assertEqual(200, status)
+        self.assertEqual("Mi lector", payload["saved"]["name"])
+        saved_id = payload["saved"]["id"]
+
+        status, payload = self.request(
+            "/api/gray/profiles/delete",
+            "POST",
+            {"id": saved_id},
+            {"X-Editor": "cbxy"},
+        )
+        self.assertEqual(200, status)
+        self.assertNotIn(
+            saved_id, [profile["id"] for profile in payload["profiles"]]
+        )
+
+    def test_gray_session_endpoint(self) -> None:
+        status, payload = self.request(
+            "/api/open",
+            "POST",
+            {"path": str(self.comic)},
+            {"X-Editor": "cbxy"},
+        )
+        self.assertEqual(200, status)
+
+        status, payload = self.request(
+            "/api/gray/session",
+            "POST",
+            {"levels": 4, "maxWidth": 200, "maxHeight": 0},
+            {"X-Editor": "cbxy"},
+        )
+        self.assertEqual(200, status)
+        output = Path(payload["output"])
+        self.assertTrue(output.is_file())
+        with zipfile.ZipFile(output) as archive:
+            document = json.loads(archive.read("cbxy/page-001.json"))
+        self.assertEqual(200, document["width"])
+        self.assertEqual(300, document["height"])
 
     def test_batch_status_endpoint_and_mutation_header(self) -> None:
         status, payload = self.request("/api/batch/status")

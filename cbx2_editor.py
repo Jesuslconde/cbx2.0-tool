@@ -87,6 +87,14 @@ from cbx2_upscale import (
     inspect_model_dir,
     upscale_comic,
 )
+from cbx2_gray import (
+    GrayCancelled,
+    GrayConfig,
+    GrayError,
+    GrayProfileStore,
+    default_profiles_path,
+    gray_comic,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -956,6 +964,7 @@ class BatchJob:
         max_dimension: int,
         upscale_config: UpscaleConfig | None = None,
         upscale_model: dict[str, Any] | None = None,
+        gray_config: GrayConfig | None = None,
         output_dir: Path | None = None,
         extensions: Sequence[str] | None = None,
         state_path: Path | None = None,
@@ -970,6 +979,7 @@ class BatchJob:
         self.max_dimension = max_dimension
         self.upscale_config = upscale_config
         self.upscale_model = upscale_model
+        self.gray_config = gray_config
         self.output_dir = output_dir
         self.extensions = sorted(extensions) if extensions else None
         self.state_path = state_path
@@ -1086,6 +1096,15 @@ class BatchJob:
                     else None
                 ),
                 "upscaleModel": self.upscale_model,
+                "gray": (
+                    {
+                        "levels": self.gray_config.levels,
+                        "maxWidth": self.gray_config.max_width,
+                        "maxHeight": self.gray_config.max_height,
+                    }
+                    if self.gray_config is not None
+                    else None
+                ),
                 "status": self.status,
                 "startedAt": self.started_at,
                 "finishedAt": self.finished_at,
@@ -1131,6 +1150,18 @@ class BatchJob:
             except (TypeError, ValueError, UpscaleError):
                 upscale_config = None
 
+        gray_raw = data.get("gray")
+        gray_config = None
+        if isinstance(gray_raw, dict):
+            try:
+                gray_config = GrayConfig(
+                    levels=int(gray_raw.get("levels", 16)),
+                    max_width=int(gray_raw.get("maxWidth", 0)),
+                    max_height=int(gray_raw.get("maxHeight", 0)),
+                ).normalized()
+            except (TypeError, ValueError, GrayError):
+                gray_config = None
+
         output_dir_raw = data.get("outputDir")
         extensions_raw = data.get("extensions")
         job = cls(
@@ -1149,6 +1180,7 @@ class BatchJob:
                 if isinstance(data.get("upscaleModel"), dict)
                 else None
             ),
+            gray_config=gray_config,
             output_dir=(
                 Path(output_dir_raw) if isinstance(output_dir_raw, str) else None
             ),
@@ -1229,29 +1261,44 @@ class BatchJob:
                             "para reemplazarlo."
                         )
                     target = path
-                    temp_upscaled: Path | None = None
+                    temp_outputs: list[Path] = []
                     try:
-                        if (
-                            self.upscale_config is not None
-                            and self.upscale_model is not None
-                        ):
-                            output.parent.mkdir(parents=True, exist_ok=True)
+                        output.parent.mkdir(parents=True, exist_ok=True)
+
+                        def _temp_output(prefix: str) -> Path:
                             fd, temp_name = tempfile.mkstemp(
-                                prefix=".cbx2-upscale-",
+                                prefix=prefix,
                                 suffix=".tmp.cbz",
                                 dir=str(output.parent),
                             )
                             os.close(fd)
-                            temp_upscaled = Path(temp_name)
-                            temp_upscaled.unlink()
+                            temp_path = Path(temp_name)
+                            temp_path.unlink()
+                            temp_outputs.append(temp_path)
+                            return temp_path
+
+                        if (
+                            self.upscale_config is not None
+                            and self.upscale_model is not None
+                        ):
+                            temp_upscaled = _temp_output(".cbx2-upscale-")
                             upscale_comic(
-                                path,
+                                target,
                                 temp_upscaled,
                                 self.upscale_config,
                                 self.upscale_model,
                                 cancel=self.pause_event,
                             )
                             target = temp_upscaled
+                        if self.gray_config is not None:
+                            temp_gray = _temp_output(".cbx2-eink-")
+                            gray_comic(
+                                target,
+                                temp_gray,
+                                self.gray_config,
+                                cancel=self.pause_event,
+                            )
+                            target = temp_gray
                         pages = process_comic(
                             path=target,
                             output=output,
@@ -1262,25 +1309,26 @@ class BatchJob:
                                 self.overwrite
                                 or output == path
                                 or self.upscale_config is not None
+                                or self.gray_config is not None
                             ),
                             quiet=True,
                         )
                     finally:
-                        if temp_upscaled is not None:
-                            temp_upscaled.unlink(missing_ok=True)
+                        for temp_path in temp_outputs:
+                            temp_path.unlink(missing_ok=True)
                     with self.lock:
                         item["status"] = "success"
                         item["pages"] = pages
                         item["error"] = None
-                except UpscaleCancelled:
+                except (UpscaleCancelled, GrayCancelled):
                     with self.lock:
                         if self.pause_event.is_set():
-                            # Paused during upscaling: retry this comic on resume.
+                            # Paused mid-comic: retry this comic on resume.
                             item["status"] = "pending"
                             item["error"] = None
                         else:
                             item["status"] = "error"
-                            item["error"] = "Reescalado cancelado."
+                            item["error"] = "Proceso cancelado."
                     if self.pause_event.is_set():
                         break
                 except Exception as exc:
@@ -1336,6 +1384,15 @@ class BatchJob:
                     if self.upscale_config is not None
                     else None
                 ),
+                "gray": (
+                    {
+                        "levels": self.gray_config.levels,
+                        "maxWidth": self.gray_config.max_width,
+                        "maxHeight": self.gray_config.max_height,
+                    }
+                    if self.gray_config is not None
+                    else None
+                ),
                 "startedAt": self.started_at,
                 "finishedAt": self.finished_at,
                 "current": self.current,
@@ -1373,6 +1430,7 @@ class EditorApp:
         max_dimension: int = 2560,
         upscale_model_dir: Path | None = None,
         batch_state_path: Path | None = None,
+        gray_profiles_path: Path | None = None,
     ):
         self.lock = threading.RLock()
         self.batch_lock = threading.RLock()
@@ -1382,6 +1440,7 @@ class EditorApp:
             if batch_state_path is not None
             else None
         )
+        self.gray_profiles = GrayProfileStore(gray_profiles_path)
         self.upscale_lock = threading.RLock()
         self.upscale_download: ModelDownloadJob | None = None
         self.upscale_model_dir = (
@@ -1429,6 +1488,80 @@ class EditorApp:
             return
         with self.batch_lock:
             self.batch_job = job
+
+    # -- e-ink grayscale ---------------------------------------------------
+
+    def gray_profiles_payload(self) -> dict[str, Any]:
+        return self.gray_profiles.payload()
+
+    def save_gray_profile(self, payload: Any) -> dict[str, Any]:
+        try:
+            profile = self.gray_profiles.save(payload)
+        except GrayError as exc:
+            raise EditorError(
+                str(exc), HTTPStatus.UNPROCESSABLE_ENTITY
+            ) from exc
+        result = self.gray_profiles.payload()
+        result["saved"] = profile.to_payload()
+        return result
+
+    def delete_gray_profile(self, profile_id: str) -> dict[str, Any]:
+        try:
+            removed = self.gray_profiles.delete(profile_id)
+        except GrayError as exc:
+            raise EditorError(
+                str(exc), HTTPStatus.UNPROCESSABLE_ENTITY
+            ) from exc
+        if not removed:
+            raise EditorError(
+                "El perfil personalizado no existe.", HTTPStatus.NOT_FOUND
+            )
+        return self.gray_profiles.payload()
+
+    def _gray_config_from_payload(
+        self,
+        payload: dict[str, Any],
+        *,
+        in_place: bool,
+        overwrite: bool,
+    ) -> GrayConfig:
+        profile_id = payload.get("profileId")
+        profile = None
+        if isinstance(profile_id, str) and profile_id.strip():
+            profile = self.gray_profiles.find(profile_id)
+            if profile is None:
+                raise EditorError(
+                    "El perfil de blanco y negro no existe.",
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                )
+        if profile is not None:
+            config = GrayConfig(
+                levels=profile.levels,
+                max_width=profile.max_width,
+                max_height=profile.max_height,
+                overwrite=overwrite,
+                in_place=in_place,
+            )
+        else:
+            try:
+                config = GrayConfig(
+                    levels=int(payload.get("levels", 16)),
+                    max_width=int(payload.get("maxWidth", 0) or 0),
+                    max_height=int(payload.get("maxHeight", 0) or 0),
+                    overwrite=overwrite,
+                    in_place=in_place,
+                )
+            except (TypeError, ValueError) as exc:
+                raise EditorError(
+                    "La configuración de blanco y negro no es válida.",
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                ) from exc
+        try:
+            return config.normalized()
+        except GrayError as exc:
+            raise EditorError(
+                str(exc), HTTPStatus.UNPROCESSABLE_ENTITY
+            ) from exc
 
     def close(self) -> None:
         with self.batch_lock:
@@ -1740,6 +1873,7 @@ class EditorApp:
         overwrite: bool = False,
         rtl: bool | None = None,
         upscale: dict[str, Any] | None = None,
+        gray: dict[str, Any] | None = None,
         output_dir: str | None = None,
         extensions: Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -1874,6 +2008,12 @@ class EditorApp:
             with self.upscale_lock:
                 self.upscale_model_dir = upscale_path
 
+        gray_config: GrayConfig | None = None
+        if gray and gray.get("enabled"):
+            gray_config = self._gray_config_from_payload(
+                gray, in_place=in_place, overwrite=overwrite
+            )
+
         with self.batch_lock:
             if self.batch_job is not None and self.batch_job.is_running:
                 raise EditorError(
@@ -1892,6 +2032,7 @@ class EditorApp:
                 max_dimension=self.max_dimension,
                 upscale_config=upscale_config,
                 upscale_model=upscale_model,
+                gray_config=gray_config,
                 output_dir=output_path,
                 extensions=list(allowed) if extensions else None,
                 state_path=self.batch_state_path,
@@ -2022,8 +2163,9 @@ class EditorApp:
         sharpen: bool = True,
         format: str = "avif",
         quality: int = 60,
+        detect: bool = True,
     ) -> dict[str, Any]:
-        """Upscale the open comic, then run panel detection on the result."""
+        """Upscale the open comic and optionally detect its panels."""
         with self.lock:
             session = self.session
         if session is None:
@@ -2092,7 +2234,77 @@ class EditorApp:
             ) from exc
 
         session.replace_source(output)
-        detection = session.start_detection(force=True)
+        if detect:
+            detection = session.start_detection(force=True)
+        else:
+            # Keep the CBXY metadata that upscale_comic already updated.
+            detection = session.detection_snapshot()
+        payload = session.session_payload()
+        payload["detection"] = detection
+        return payload
+
+    # -- e-ink grayscale ---------------------------------------------------
+
+    def gray_session(
+        self,
+        *,
+        profile_id: str | None = None,
+        levels: int = 16,
+        max_width: int = 0,
+        max_height: int = 0,
+    ) -> dict[str, Any]:
+        """Convert the open comic to e-ink grayscale, keeping its panels."""
+        with self.lock:
+            session = self.session
+        if session is None:
+            raise EditorError(
+                "No hay ningún cómic abierto. Usa «Abrir» para cargar uno.",
+                HTTPStatus.CONFLICT,
+            )
+
+        config = self._gray_config_from_payload(
+            {
+                "profileId": profile_id,
+                "levels": levels,
+                "maxWidth": max_width,
+                "maxHeight": max_height,
+            },
+            in_place=session.in_place,
+            overwrite=True,
+        )
+
+        if session.detection_state == "running":
+            session.cancel_detection()
+            thread = session.detection_thread
+            if thread is not None:
+                thread.join(timeout=10.0)
+            if session.detection_state == "running":
+                raise EditorError(
+                    "No se pudo detener la detección en curso; inténtalo de nuevo.",
+                    HTTPStatus.CONFLICT,
+                )
+
+        # Persist pending panel edits first; the conversion rebuilds the pages.
+        if session.drafts:
+            session.save()
+
+        source = session.source_path
+        output = session.output_path
+        try:
+            gray_comic(source, output, config)
+        except GrayError as exc:
+            raise EditorError(str(exc), HTTPStatus.UNPROCESSABLE_ENTITY) from exc
+        except FileExistsError as exc:
+            raise EditorError(str(exc), HTTPStatus.CONFLICT) from exc
+        except Exception as exc:  # noqa: BLE001 - surface a useful message
+            raise EditorError(
+                f"No se pudo convertir el cómic a blanco y negro: {exc}",
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            ) from exc
+
+        session.replace_source(output)
+        # Existing panels stay valid (only colors/size change); detect the rest.
+        detection = session.start_detection(force=False)
         payload = session.session_payload()
         payload["detection"] = detection
         return payload
@@ -2239,6 +2451,10 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, self.app.upscale_download_status())
                 return
 
+            if path == "/api/gray/profiles":
+                self._json(HTTPStatus.OK, self.app.gray_profiles_payload())
+                return
+
             if path == "/api/detect/status":
                 self._json(HTTPStatus.OK, self.app.detection_status())
                 return
@@ -2349,6 +2565,9 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 upscale = payload.get("upscale")
                 if upscale is not None and not isinstance(upscale, dict):
                     raise EditorError("El campo 'upscale' no es válido.")
+                gray = payload.get("gray")
+                if gray is not None and not isinstance(gray, dict):
+                    raise EditorError("El campo 'gray' no es válido.")
                 output_dir = payload.get("outputDir")
                 if output_dir is not None and not isinstance(output_dir, str):
                     raise EditorError("La carpeta de salida no es válida.")
@@ -2366,6 +2585,7 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                         overwrite=bool(payload.get("overwrite", False)),
                         rtl=rtl,
                         upscale=upscale,
+                        gray=gray,
                         output_dir=output_dir,
                         extensions=extensions,
                     ),
@@ -2426,6 +2646,8 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                     raise EditorError("El campo 'quality' no es válido.")
                 if "sharpen" in payload and not isinstance(payload["sharpen"], bool):
                     raise EditorError("El campo 'sharpen' no es válido.")
+                if "detect" in payload and not isinstance(payload["detect"], bool):
+                    raise EditorError("El campo 'detect' no es válido.")
                 fmt = payload.get("format", "avif")
                 if not isinstance(fmt, str):
                     raise EditorError("El formato de salida no es válido.")
@@ -2439,7 +2661,52 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                         sharpen=bool(payload.get("sharpen", True)),
                         format=fmt,
                         quality=int(payload.get("quality", 60)),
+                        detect=bool(payload.get("detect", True)),
                     ),
+                )
+                return
+
+            if path == "/api/gray/session":
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise EditorError("La petición debe ser un objeto JSON.")
+                profile_id = payload.get("profileId")
+                if profile_id is not None and not isinstance(profile_id, str):
+                    raise EditorError("El perfil de blanco y negro no es válido.")
+                for key in ("levels", "maxWidth", "maxHeight"):
+                    if key in payload and not isinstance(payload[key], int):
+                        raise EditorError(f"El campo '{key}' no es válido.")
+                self._json(
+                    HTTPStatus.OK,
+                    self.app.gray_session(
+                        profile_id=profile_id,
+                        levels=int(payload.get("levels", 16)),
+                        max_width=int(payload.get("maxWidth", 0)),
+                        max_height=int(payload.get("maxHeight", 0)),
+                    ),
+                )
+                return
+
+            if path == "/api/gray/profiles/save":
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise EditorError("La petición debe ser un objeto JSON.")
+                profile = payload.get("profile")
+                if not isinstance(profile, dict):
+                    raise EditorError("Falta el perfil que guardar.")
+                self._json(HTTPStatus.OK, self.app.save_gray_profile(profile))
+                return
+
+            if path == "/api/gray/profiles/delete":
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise EditorError("La petición debe ser un objeto JSON.")
+                profile_id = payload.get("id")
+                if not isinstance(profile_id, str) or not profile_id.strip():
+                    raise EditorError("Falta el identificador del perfil.")
+                self._json(
+                    HTTPStatus.OK,
+                    self.app.delete_gray_profile(profile_id.strip()),
                 )
                 return
 
@@ -2580,6 +2847,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--gray-profiles",
+        type=Path,
+        default=None,
+        help=(
+            "Archivo JSON con los perfiles personalizados de blanco y negro "
+            "(por defecto: ~/.config/cbx2-tool/gray-profiles.json)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Mostrar cada petición HTTP en la consola",
@@ -2627,6 +2903,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_dimension=args.max_dimension,
             upscale_model_dir=args.upscale_model_dir,
             batch_state_path=default_batch_state_path(),
+            gray_profiles_path=args.gray_profiles or default_profiles_path(),
         )
     except Exception as exc:
         label = str(comic) if comic is not None else "el editor"

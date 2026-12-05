@@ -11,3 +11,4 @@ __pycache__/
 # modelo de reescalado (no se versiona)
 models/upscale/
 *.upscaled.cbz
+*.eink.cbz

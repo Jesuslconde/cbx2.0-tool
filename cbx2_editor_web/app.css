@@ -1903,6 +1903,30 @@ button:disabled {
   width: 100%;
 }
 
+/* Blanco y negro para e-ink */
+.gray-options-inner .batch-hint {
+  margin: 0;
+}
+
+.gray-custom-row {
+  padding-top: 2px;
+  border-top: 1px dashed var(--border);
+}
+
+.gray-custom-row .batch-field-row {
+  flex-wrap: wrap;
+}
+
+.gray-custom-row .batch-field-row input {
+  flex: 1 1 140px;
+}
+
+.gray-options-inner .upscale-options input[type="number"]:disabled,
+.gray-options-inner .page-select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 /* Orden de lectura al abrir un cómic */
 .reading-order-card {
   max-width: 560px;
