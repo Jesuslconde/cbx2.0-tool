@@ -204,7 +204,7 @@ Las páginas que ya traen metadatos CBXY se conservan tal cual (no se vuelven a
 detectar), por lo que su orden no cambia; el diálogo afecta a las páginas que se
 detectan en esa apertura.
 
-### Detección por lotes
+### Procesado por lotes
 
 La pestaña **Lote** del editor genera metadatos automáticamente para todos los
 cómics (CBZ, CBR, ZIP, RAR o PDF) que haya en una carpeta, sin abrirlos uno a uno:
@@ -239,6 +239,24 @@ reanudarlo sin volver a seleccionar la carpeta.
 Sin «Guardar sobre el original» se escribe un `.cbxy.cbz` junto al CBZ y un
 `.cbz` con el mismo nombre junto al CBR o PDF, o en la carpeta de salida si la
 elegiste. El modelo se carga una sola vez para todo el lote.
+
+The pestafa groups los four operations in combinable casillas, each option in a collapsible
+section de its own:
+
+1. **Detectar paneles (CBXY)**: generates los metadata CBXY y, only here, los comic must
+end as a CBZ.
+2. **Reescalar (IA)**: amplia each page before los rest de los options.
+3. **Blanco y negro para e-ink**: converts los pages to grayscale.
+4. **Format y resolución (sin IA)**: recodifies los images internal de los CBZ as JPG,
+WebP, PNG, AVIF o JPEG XL y, si guardado, limits these resolution.
+
+Any combination de los four casillas is valid. The comic se procesas by los options active in
+this order: reescalar, blanco y negro, conversion; los detection de los panels is optional y
+se executes always last, sobre los file resulting from los rest.
+
+Si only los conversion is active, los job accepts CBR/PDF inputs, rasterizes them si necessary
+y conservan de metadatas CBXY asi que updating los declared size y los name de los pages.
+The sections close (Ocultar) y open again (More) sin desactivar los casilla correspondente.
 
 ### Reescalado con blend (opcional)
 

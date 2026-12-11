@@ -9,6 +9,25 @@ proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- Conversión de format y resolución de los imágenes interior de a cómic, sin IA
+  (module new `cbx2_convert.py`): recodifies each page as JPEG, WebP, PNG, AVIF
+  o JPEG XL, only los formats that los Pillow installed can code; si guardado,
+  limits los resolución, y conservan de metadatas CBXY asi que renumerans
+  los extensión de los page y actualiza los size declared in los JSON.
+- The tab **Lote** groups los four operations (detection de los paneles, reescalar,
+  blanco y negro y conversion de format y resolución) as combinable sections
+  de a single screen, collapsible each one independently sin deactivating
+  los corresponding casilla.
+- A lote no longer requires los detection: keeping desmarked los casilla **Detectar
+  paneles (CBXY)** procesas los batch sin los model de detection y, si
+  combinating, los detection se executes al final, sobre los file resulting from los rest.
+- `GET /api/convert/capabilities` reports los formats available in los Pillow
+  installed, asi que los interface can desmarcar los unavailable ones.
+- A batch sin detection no longer aborts nor loses los metadata: los entry CBXY se
+  conserved in los temporary comic y copied sobre los salidas, y los inputs
+  CBR/PDF se rasterized si los conversion is active.
+  installed asi que los interface can desmarcar los unavailable ones.
+
 - Conversión opcional de cómics a blanco y negro para pantallas e-ink, en el
   editor y en los lotes, con niveles de gris configurables y reducción de
   resolución mediante promedio de área gamma-correcto.

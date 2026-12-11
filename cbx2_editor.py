@@ -95,6 +95,13 @@ from cbx2_gray import (
     default_profiles_path,
     gray_comic,
 )
+from cbx2_convert import (
+    ConvertCancelled,
+    ConvertConfig,
+    ConvertError,
+    convert_comic,
+    supported_convert_formats,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -948,7 +955,10 @@ def default_batch_state_path() -> Path:
 
 
 class BatchJob:
-    """Run CBXY detection over every comic of a folder in a background thread."""
+    """Run batch processing over comics in a background thread.
+
+    Steps (optional, in fixed order): upscale(AI) -> gray -> convert(format/size) -> detect(CBXY).
+    """
 
     def __init__(
         self,
@@ -959,12 +969,14 @@ class BatchJob:
         in_place: bool,
         overwrite: bool,
         rtl: bool,
-        model_path: Path,
+        model_path: Path | None,
         threads: int,
         max_dimension: int,
+        detect_enabled: bool = True,
         upscale_config: UpscaleConfig | None = None,
         upscale_model: dict[str, Any] | None = None,
         gray_config: GrayConfig | None = None,
+        convert_config: ConvertConfig | None = None,
         output_dir: Path | None = None,
         extensions: Sequence[str] | None = None,
         state_path: Path | None = None,
@@ -977,9 +989,11 @@ class BatchJob:
         self.model_path = model_path
         self.threads = threads
         self.max_dimension = max_dimension
+        self.detect_enabled = bool(detect_enabled)
         self.upscale_config = upscale_config
         self.upscale_model = upscale_model
         self.gray_config = gray_config
+        self.convert_config = convert_config
         self.output_dir = output_dir
         self.extensions = sorted(extensions) if extensions else None
         self.state_path = state_path
@@ -1078,7 +1092,8 @@ class BatchJob:
                 "inPlace": self.in_place,
                 "overwrite": self.overwrite,
                 "rtl": self.rtl,
-                "modelPath": str(self.model_path),
+                "detect": self.detect_enabled,
+                "modelPath": str(self.model_path) if self.model_path else None,
                 "threads": self.threads,
                 "maxDimension": self.max_dimension,
                 "outputDir": str(self.output_dir) if self.output_dir else None,
@@ -1103,6 +1118,17 @@ class BatchJob:
                         "maxHeight": self.gray_config.max_height,
                     }
                     if self.gray_config is not None
+                    else None
+                ),
+                "convert": (
+                    {
+                        "format": self.convert_config.format,
+                        "quality": self.convert_config.quality,
+                        "maxWidth": self.convert_config.max_width,
+                        "maxHeight": self.convert_config.max_height,
+                        "noUpscale": self.convert_config.no_upscale,
+                    }
+                    if self.convert_config is not None
                     else None
                 ),
                 "status": self.status,
@@ -1162,8 +1188,24 @@ class BatchJob:
             except (TypeError, ValueError, GrayError):
                 gray_config = None
 
+        convert_raw = data.get("convert")
+        convert_config = None
+        if isinstance(convert_raw, dict):
+            try:
+                convert_config = ConvertConfig(
+                    format=str(convert_raw.get("format", "jpg")),
+                    quality=int(convert_raw.get("quality", 90)),
+                    max_width=int(convert_raw.get("maxWidth", 0) or 0),
+                    max_height=int(convert_raw.get("maxHeight", 0) or 0),
+                    no_upscale=bool(convert_raw.get("noUpscale", True)),
+                ).normalized()
+            except (TypeError, ValueError, ConvertError):
+                convert_config = None
+
         output_dir_raw = data.get("outputDir")
         extensions_raw = data.get("extensions")
+        model_path_raw = data.get("modelPath")
+        detect_enabled = bool(data.get("detect", True))
         job = cls(
             str(data.get("id") or uuid.uuid4().hex[:12]),
             Path(str(data.get("folder", ""))),
@@ -1171,9 +1213,10 @@ class BatchJob:
             in_place=bool(data.get("inPlace", False)),
             overwrite=bool(data.get("overwrite", False)),
             rtl=bool(data.get("rtl", False)),
-            model_path=Path(str(data.get("modelPath", ""))),
+            model_path=Path(str(model_path_raw)) if isinstance(model_path_raw, str) and model_path_raw else None,
             threads=max(1, int(data.get("threads", 4))),
             max_dimension=int(data.get("maxDimension", 2560)),
+            detect_enabled=detect_enabled,
             upscale_config=upscale_config,
             upscale_model=(
                 data.get("upscaleModel")
@@ -1181,6 +1224,7 @@ class BatchJob:
                 else None
             ),
             gray_config=gray_config,
+            convert_config=convert_config,
             output_dir=(
                 Path(output_dir_raw) if isinstance(output_dir_raw, str) else None
             ),
@@ -1239,9 +1283,10 @@ class BatchJob:
     def run(self) -> None:
         detector: MangaPanelDetector | None = None
         try:
-            if not self.model_path.is_file():
-                raise EditorError("El modelo de detección no está disponible.")
-            detector = MangaPanelDetector(self.model_path, num_threads=self.threads)
+            if self.detect_enabled:
+                if not self.model_path or not self.model_path.is_file():
+                    raise EditorError("El modelo de detección no está disponible.")
+                detector = MangaPanelDetector(self.model_path, num_threads=self.threads)
             for item in self.items:
                 with self.lock:
                     if self.pause_event.is_set():
@@ -1273,7 +1318,7 @@ class BatchJob:
                             )
                             os.close(fd)
                             temp_path = Path(temp_name)
-                            temp_path.unlink()
+                            temp_path.unlink(missing_ok=True)
                             temp_outputs.append(temp_path)
                             return temp_path
 
@@ -1299,28 +1344,66 @@ class BatchJob:
                                 cancel=self.pause_event,
                             )
                             target = temp_gray
-                        pages = process_comic(
-                            path=target,
-                            output=output,
-                            detector=detector,
-                            right_to_left=self.rtl,
-                            max_dimension=self.max_dimension,
-                            overwrite=(
-                                self.overwrite
-                                or output == path
-                                or self.upscale_config is not None
-                                or self.gray_config is not None
-                            ),
-                            quiet=True,
-                        )
+                        if self.convert_config is not None:
+                            temp_conv = _temp_output(".cbx2-convert-")
+                            convert_comic(
+                                target,
+                                temp_conv,
+                                self.convert_config,
+                                cancel=self.pause_event,
+                            )
+                            target = temp_conv
+
+                        if self.detect_enabled:
+                            assert detector is not None
+                            pages = process_comic(
+                                path=target,
+                                output=output,
+                                detector=detector,
+                                right_to_left=self.rtl,
+                                max_dimension=self.max_dimension,
+                                overwrite=(
+                                    self.overwrite
+                                    or output == path
+                                    or target != path
+                                ),
+                                quiet=True,
+                            )
+                        else:
+                            # No detection: the transformed file (or the source
+                            # itself) becomes the output.
+                            if target.resolve() != output.resolve():
+                                # target is a temp cbz: copy it to the output
+                                # atomically.
+                                tmp_fd, tmp_name = tempfile.mkstemp(
+                                    prefix=".cbx2-batch-",
+                                    suffix=".cbz.tmp",
+                                    dir=str(output.parent),
+                                )
+                                os.close(tmp_fd)
+                                tmp_path = Path(tmp_name)
+                                try:
+                                    shutil.copyfile(target, tmp_path)
+                                    os.replace(tmp_path, output)
+                                except BaseException:
+                                    try:
+                                        tmp_path.unlink()
+                                    except FileNotFoundError:
+                                        pass
+                                    raise
+                            with ComicArchive(output) as archive:
+                                pages = len(archive.page_names())
                     finally:
                         for temp_path in temp_outputs:
-                            temp_path.unlink(missing_ok=True)
+                            try:
+                                temp_path.unlink(missing_ok=True)
+                            except Exception:
+                                pass
                     with self.lock:
                         item["status"] = "success"
                         item["pages"] = pages
                         item["error"] = None
-                except (UpscaleCancelled, GrayCancelled):
+                except (UpscaleCancelled, GrayCancelled, ConvertCancelled):
                     with self.lock:
                         if self.pause_event.is_set():
                             # Paused mid-comic: retry this comic on resume.
@@ -1370,6 +1453,7 @@ class BatchJob:
                 "inPlace": self.in_place,
                 "overwrite": self.overwrite,
                 "rtl": self.rtl,
+                "detect": self.detect_enabled,
                 "threads": self.threads,
                 "maxDimension": self.max_dimension,
                 "upscale": (
@@ -1391,6 +1475,17 @@ class BatchJob:
                         "maxHeight": self.gray_config.max_height,
                     }
                     if self.gray_config is not None
+                    else None
+                ),
+                "convert": (
+                    {
+                        "format": self.convert_config.format,
+                        "quality": self.convert_config.quality,
+                        "maxWidth": self.convert_config.max_width,
+                        "maxHeight": self.convert_config.max_height,
+                        "noUpscale": self.convert_config.no_upscale,
+                    }
+                    if self.convert_config is not None
                     else None
                 ),
                 "startedAt": self.started_at,
@@ -1863,7 +1958,7 @@ class EditorApp:
                 self.browse_root = target.parent
             return result
 
-    # -- batch detection ---------------------------------------------------
+    # -- batch processing --------------------------------------------------
 
     def start_batch(
         self,
@@ -1872,8 +1967,10 @@ class EditorApp:
         in_place: bool = False,
         overwrite: bool = False,
         rtl: bool | None = None,
+        detect: bool | None = None,
         upscale: dict[str, Any] | None = None,
         gray: dict[str, Any] | None = None,
+        convert: dict[str, Any] | None = None,
         output_dir: str | None = None,
         extensions: Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -1960,15 +2057,22 @@ class EditorApp:
                     )
                 seen_outputs[key] = comic
 
+        detect_enabled = True if detect is None else bool(detect)
+        upscale_enabled = bool(upscale and upscale.get("enabled"))
+        gray_enabled = bool(gray and gray.get("enabled"))
+        convert_enabled = bool(convert and convert.get("enabled"))
+        if not (detect_enabled or upscale_enabled or gray_enabled or convert_enabled):
+            raise EditorError("Selecciona al menos una operación para el lote.")
+
         model_path = Path(self.model_path) if self.model_path else None
-        if model_path is None or not model_path.is_file():
+        if detect_enabled and (model_path is None or not model_path.is_file()):
             raise EditorError(
                 "El modelo de detección no está disponible.", HTTPStatus.CONFLICT
             )
 
         upscale_config: UpscaleConfig | None = None
         upscale_model: dict[str, Any] | None = None
-        if upscale and upscale.get("enabled"):
+        if upscale_enabled:
             upscale_dir = upscale.get("modelDir")
             upscale_path = (
                 self._resolve_path(upscale_dir)
@@ -2009,15 +2113,31 @@ class EditorApp:
                 self.upscale_model_dir = upscale_path
 
         gray_config: GrayConfig | None = None
-        if gray and gray.get("enabled"):
+        if gray_enabled:
             gray_config = self._gray_config_from_payload(
-                gray, in_place=in_place, overwrite=overwrite
+                gray or {}, in_place=in_place, overwrite=overwrite
             )
+
+        convert_config: ConvertConfig | None = None
+        if convert_enabled:
+            try:
+                convert_config = ConvertConfig(
+                    format=str((convert or {}).get("format", "jpg")),
+                    quality=int((convert or {}).get("quality", 90)),
+                    max_width=int((convert or {}).get("maxWidth", 0) or 0),
+                    max_height=int((convert or {}).get("maxHeight", 0) or 0),
+                    no_upscale=bool((convert or {}).get("noUpscale", True)),
+                ).normalized()
+            except (TypeError, ValueError, ConvertError) as exc:
+                raise EditorError(
+                    str(exc) if isinstance(exc, ConvertError) else "La configuración de conversión no es válida.",
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                ) from exc
 
         with self.batch_lock:
             if self.batch_job is not None and self.batch_job.is_running:
                 raise EditorError(
-                    "Ya hay un lote de detección en curso.",
+                    "Ya hay un lote en curso.",
                     HTTPStatus.CONFLICT,
                 )
             job = BatchJob(
@@ -2030,9 +2150,11 @@ class EditorApp:
                 model_path=model_path,
                 threads=self.threads,
                 max_dimension=self.max_dimension,
+                detect_enabled=detect_enabled,
                 upscale_config=upscale_config,
                 upscale_model=upscale_model,
                 gray_config=gray_config,
+                convert_config=convert_config,
                 output_dir=output_path,
                 extensions=list(allowed) if extensions else None,
                 state_path=self.batch_state_path,
@@ -2455,6 +2577,10 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, self.app.gray_profiles_payload())
                 return
 
+            if path == "/api/convert/capabilities":
+                self._json(HTTPStatus.OK, {"formats": supported_convert_formats()})
+                return
+
             if path == "/api/detect/status":
                 self._json(HTTPStatus.OK, self.app.detection_status())
                 return
@@ -2562,12 +2688,18 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 rtl = payload.get("rtl")
                 if rtl is not None and not isinstance(rtl, bool):
                     raise EditorError("El campo 'rtl' no es válido.")
+                detect = payload.get("detect")
+                if detect is not None and not isinstance(detect, bool):
+                    raise EditorError("El campo 'detect' no es válido.")
                 upscale = payload.get("upscale")
                 if upscale is not None and not isinstance(upscale, dict):
                     raise EditorError("El campo 'upscale' no es válido.")
                 gray = payload.get("gray")
                 if gray is not None and not isinstance(gray, dict):
                     raise EditorError("El campo 'gray' no es válido.")
+                convert = payload.get("convert")
+                if convert is not None and not isinstance(convert, dict):
+                    raise EditorError("El campo 'convert' no es válido.")
                 output_dir = payload.get("outputDir")
                 if output_dir is not None and not isinstance(output_dir, str):
                     raise EditorError("La carpeta de salida no es válida.")
@@ -2584,8 +2716,10 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                         in_place=bool(payload.get("inPlace", False)),
                         overwrite=bool(payload.get("overwrite", False)),
                         rtl=rtl,
+                        detect=detect,
                         upscale=upscale,
                         gray=gray,
+                        convert=convert,
                         output_dir=output_dir,
                         extensions=extensions,
                     ),

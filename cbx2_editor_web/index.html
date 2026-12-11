@@ -197,15 +197,12 @@
       <section class="batch-shell">
         <header class="batch-head">
           <div>
-            <h2>Detección por lotes</h2>
+            <h2>Procesado por lotes</h2>
             <p>
-              Genera automáticamente los metadatos CBXY de todos los cómics de
-              una carpeta. Puedes filtrar por extensión y elegir una carpeta de
-              salida. Sin «Guardar sobre el original» se escriben junto a cada
-              archivo (<code>*.cbxy.cbz</code> o <code>.cbz</code> para CBR/PDF)
-              o en la carpeta de salida indicada. El lote sigue ejecutándose en
-              segundo plano aunque cierres esta pestaña; al volver a abrir el
-              editor puedes consultarlo, pararlo y reanudarlo.
+              Aplica una o varias operaciones a todos los cómics de una carpeta.
+              Puedes combinar detección de paneles, reescalado, conversión a blanco y negro
+              y cambio de formato/tamaño. El lote se ejecuta en segundo plano aunque cierres
+              esta pestaña; al volver puedes consultarlo, pararlo y reanudarlo.
             </p>
           </div>
           <span id="batchBadge" class="batch-badge">Listo</span>
@@ -245,6 +242,14 @@
               <input id="batchOutputToggle" type="checkbox" />
               <span>Guardar en una carpeta de salida</span>
             </label>
+            <label class="batch-check">
+              <input id="batchInPlace" type="checkbox" />
+              <span>Guardar sobre el original (CBR/PDF se convierte a CBZ)</span>
+            </label>
+            <label class="batch-check">
+              <input id="batchOverwrite" type="checkbox" />
+              <span>Sobrescribir salidas existentes</span>
+            </label>
           </div>
 
           <label class="batch-field" id="batchOutputRow" for="batchOutputDir" hidden>
@@ -263,58 +268,94 @@
             </div>
           </label>
 
-          <div class="batch-options">
-            <label class="batch-check">
-              <input id="batchInPlace" type="checkbox" />
-              <span>Guardar sobre el original (CBR/PDF se convierte a CBZ)</span>
-            </label>
-            <label class="batch-check">
-              <input id="batchOverwrite" type="checkbox" />
-              <span>Sobrescribir salidas existentes</span>
-            </label>
-            <label class="batch-check">
-              <input id="batchRtl" type="checkbox" />
-              <span>Manga (orden derecha-izquierda)</span>
-            </label>
-            <label class="batch-check">
-              <input id="batchUpscaleToggle" type="checkbox" />
-              <span>Reescalar antes de detectar</span>
-            </label>
-            <label class="batch-check">
-              <input id="batchGrayToggle" type="checkbox" />
-              <span>Convertir a blanco y negro (e-ink)</span>
-            </label>
+          <div class="batch-section">
+            <div class="option-head">
+              <label class="upscale-toggle" for="batchDetectToggle">
+                <input id="batchDetectToggle" type="checkbox" checked />
+                <span>Detectar paneles (CBXY)</span>
+              </label>
+              <button id="batchDetectCollapse" class="collapse-btn" type="button" aria-expanded="true">Ocultar</button>
+            </div>
+            <div id="batchDetectPanel" class="upscale-panel">
+              <p class="upscale-hint">Genera los metadatos CBXY de los comic. Requiere el modelo de detección.</p>
+              <div class="batch-options">
+                <label class="batch-check">
+                  <input id="batchRtl" type="checkbox" />
+                  <span>Manga (orden derecha-izquierda)</span>
+                </label>
+              </div>
+            </div>
           </div>
 
-          <div id="batchUpscaleCollapseRow" class="options-collapse-row" hidden>
-            <span>Opciones de reescalado</span>
-            <button
-              id="batchUpscaleCollapse"
-              class="collapse-btn"
-              type="button"
-              aria-expanded="true"
-            >
-              Ocultar
-            </button>
+          <div class="batch-section">
+            <div class="option-head">
+              <label class="upscale-toggle" for="batchUpscaleToggle">
+                <input id="batchUpscaleToggle" type="checkbox" />
+                <span>Reescalar (IA, opcional)</span>
+              </label>
+              <button id="batchUpscaleCollapse" class="collapse-btn" type="button" aria-expanded="true">Ocultar</button>
+            </div>
+            <div id="batchUpscalePanel" class="upscale-panel" hidden></div>
           </div>
-          <div id="batchUpscalePanel" class="upscale-panel" hidden></div>
 
-          <div id="batchGrayCollapseRow" class="options-collapse-row" hidden>
-            <span>Opciones de blanco y negro</span>
-            <button
-              id="batchGrayCollapse"
-              class="collapse-btn"
-              type="button"
-              aria-expanded="true"
-            >
-              Ocultar
-            </button>
+          <div class="batch-section">
+            <div class="option-head">
+              <label class="upscale-toggle" for="batchGrayToggle">
+                <input id="batchGrayToggle" type="checkbox" />
+                <span>Blanco y negro para e-ink (opcional)</span>
+              </label>
+              <button id="batchGrayCollapse" class="collapse-btn" type="button" aria-expanded="true">Ocultar</button>
+            </div>
+            <div id="batchGrayPanel" class="upscale-panel" hidden></div>
           </div>
-          <div id="batchGrayPanel" class="upscale-panel" hidden></div>
+
+          <div class="batch-section">
+            <div class="option-head">
+              <label class="upscale-toggle" for="batchConvertToggle">
+                <input id="batchConvertToggle" type="checkbox" />
+                <span>Format y resolucón (sin IA)</span>
+              </label>
+              <button id="batchConvertCollapse" class="collapse-btn" type="button" aria-expanded="true">Ocultar</button>
+            </div>
+            <div id="batchConvertPanel" class="upscale-panel" hidden>
+              <p class="upscale-hint">Converte las images internal y, si you want, limita la resolucón. Sin IA. La detection, if active, se execute sobre los file final.</p>
+              <div class="upscale-grid">
+                <label class="upscale-field">
+                  <span>Formato</span>
+                  <select id="batchConvertFormat" class="page-select">
+                    <option value="jpg">JPEG (.jpg)</option>
+                    <option value="webp">WebP (.webp)</option>
+                    <option value="png">PNG (.png)</option>
+                    <option value="avif">AVIF (.avif)</option>
+                    <option value="jxl">JPEG XL (.jxl)</option>
+                  </select>
+                </label>
+                <label class="upscale-field">
+                  <span>Calidad</span>
+                  <input id="batchConvertQuality" type="number" min="1" max="100" value="90" />
+                </label>
+                <label class="upscale-field">
+                  <span>Ancho máx. (px)</span>
+                  <input id="batchConvertMaxWidth" type="number" min="0" max="30000" value="0" placeholder="0 = sin límite" />
+                </label>
+                <label class="upscale-field">
+                  <span>Alto máx. (px)</span>
+                  <input id="batchConvertMaxHeight" type="number" min="0" max="30000" value="0" placeholder="0 = sin límite" />
+                </label>
+              </div>
+              <div class="batch-options">
+                <label class="batch-check">
+                  <input id="batchConvertNoUpscale" type="checkbox" checked />
+                  <span>No ampliar imágenes pequeñas</span>
+                </label>
+              </div>
+              <p id="batchConvertFormatsHint" class="upscale-hint"></p>
+            </div>
+          </div>
 
           <div class="batch-actions">
             <button id="btnBatchStart" class="btn primary" type="button">
-              Iniciar detección
+              Iniciar proceso
             </button>
             <button
               id="btnBatchCancel"
@@ -335,7 +376,7 @@
               Reanudar
             </button>
             <span id="batchHint" class="batch-hint">
-              Elige una carpeta y pulsa «Iniciar detección».
+              Elige una carpeta y selecciona al menos una operación.
             </span>
           </div>
         </div>

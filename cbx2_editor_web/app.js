@@ -55,6 +55,7 @@ const state = {
     resumeInFlight: false,
     notified: null,
     rtlInitialized: false,
+    convertFormats: null,
   },
   upscale: {
     editor: { mounted: false, els: null, model: null, download: null, timer: null },
@@ -68,8 +69,10 @@ const state = {
   collapse: {
     editorUpscale: false,
     editorGray: false,
+    batchDetect: false,
     batchUpscale: false,
     batchGray: false,
+    batchConvert: false,
   },
 };
 
@@ -156,6 +159,9 @@ const els = {
   batchProgressCount: $('batchProgressCount'),
   batchProgressBar: $('batchProgressBar'),
   batchList: $('batchList'),
+  batchDetectToggle: $('batchDetectToggle'),
+  batchDetectCollapse: $('batchDetectCollapse'),
+  batchDetectPanel: $('batchDetectPanel'),
   editorUpscaleToggle: $('editorUpscaleToggle'),
   editorUpscaleCollapse: $('editorUpscaleCollapse'),
   editorUpscalePanel: $('editorUpscalePanel'),
@@ -163,7 +169,6 @@ const els = {
   editorUpscaleDetect: $('editorUpscaleDetect'),
   editorUpscaleWork: $('editorUpscaleWork'),
   batchUpscaleToggle: $('batchUpscaleToggle'),
-  batchUpscaleCollapseRow: $('batchUpscaleCollapseRow'),
   batchUpscaleCollapse: $('batchUpscaleCollapse'),
   batchUpscalePanel: $('batchUpscalePanel'),
   upscaleTemplate: $('upscaleOptionsTemplate'),
@@ -172,10 +177,18 @@ const els = {
   editorGrayPanel: $('editorGrayPanel'),
   editorGrayWork: $('editorGrayWork'),
   batchGrayToggle: $('batchGrayToggle'),
-  batchGrayCollapseRow: $('batchGrayCollapseRow'),
   batchGrayCollapse: $('batchGrayCollapse'),
   batchGrayPanel: $('batchGrayPanel'),
   grayTemplate: $('grayOptionsTemplate'),
+  batchConvertToggle: $('batchConvertToggle'),
+  batchConvertCollapse: $('batchConvertCollapse'),
+  batchConvertPanel: $('batchConvertPanel'),
+  batchConvertFormat: $('batchConvertFormat'),
+  batchConvertQuality: $('batchConvertQuality'),
+  batchConvertMaxWidth: $('batchConvertMaxWidth'),
+  batchConvertMaxHeight: $('batchConvertMaxHeight'),
+  batchConvertNoUpscale: $('batchConvertNoUpscale'),
+  batchConvertFormatsHint: $('batchConvertFormatsHint'),
 };
 
 function showToast(message, type = 'info', duration = 2600) {
@@ -2200,10 +2213,10 @@ function setView(view) {
   els.tabBatch.setAttribute('aria-selected', String(batch));
   if (batch) {
     refreshBatchStatus({ silent: true });
+    loadConvertCapabilities();
     if (els.batchUpscaleToggle.checked) mountUpscalePanel('batch');
     if (els.batchGrayToggle.checked) mountGrayPanel('batch');
-    applyBatchUpscaleVisibility();
-    applyBatchGrayVisibility();
+    applyBatchSectionVisibility();
   } else {
     layoutPage();
     drawOverlay();
@@ -2224,16 +2237,151 @@ function batchStatusLabel(status) {
   );
 }
 
-function batchItemLabel(status) {
+function batchItemLabel(status, job) {
+  if (status === 'running') {
+    const steps = batchActiveSteps(job || state.batch.job);
+    if (steps.length === 1 && steps[0] === 'convert') return 'Convirtiendo…';
+    if (steps.length === 1 && steps[0] === 'gray') return 'Convirtiendo a B/N…';
+    if (steps.length === 1 && steps[0] === 'upscale') return 'Reescalando…';
+    if (steps.length && !steps.includes('detect')) return 'Procesando…';
+    return 'Detectando…';
+  }
   return (
     {
       pending: 'En cola',
-      running: 'Detectando…',
+      running: 'Procesando…',
       success: 'Listo',
       error: 'Error',
       cancelled: 'En pausa',
     }[status] || status
   );
+}
+
+function batchActiveSteps(source) {
+  const s = source || {};
+  const steps = [];
+  if (s.upscale && (s.upscale.enabled !== false)) steps.push('upscale');
+  if (s.gray && (s.gray.enabled !== false)) steps.push('gray');
+  if (s.convert && (s.convert.enabled !== false)) steps.push('convert');
+  const detect = s.detect;
+  const detectOn = detect === undefined ? true : (typeof detect === 'object' ? detect.enabled !== false : !!detect);
+  if (detectOn) steps.push('detect');
+  return steps;
+}
+
+function batchStepsFromUI() {
+  const steps = [];
+  if (els.batchUpscaleToggle?.checked) steps.push('upscale');
+  if (els.batchGrayToggle?.checked) steps.push('gray');
+  if (els.batchConvertToggle?.checked) steps.push('convert');
+  if (els.batchDetectToggle?.checked) steps.push('detect');
+  return steps;
+}
+
+function batchActionLabel(steps, gerund = false) {
+  const names = {
+    upscale: gerund ? 'Reescalando' : 'Reescalar',
+    gray: gerund ? 'Convirtiendo a B/N' : 'Convertir a B/N',
+    convert: gerund ? 'Convirtiendo formato' : 'Convertir formato',
+    detect: gerund ? 'Detectando paneles' : 'Detectar paneles',
+  };
+  if (!steps.length) return gerund ? 'Procesando' : 'Iniciar proceso';
+  if (steps.length === 1) return (gerund ? '' : '') + names[steps[0]] + (gerund ? '…' : '');
+  const parts = steps.map((s) => names[s]);
+  if (gerund) return parts.join(', ') + '…';
+  return parts.slice(0, -1).join(', ') + ' y ' + parts[parts.length - 1];
+}
+
+function collectConvertConfig() {
+  return {
+    enabled: !!els.batchConvertToggle?.checked,
+    format: els.batchConvertFormat?.value || 'jpg',
+    quality: Number(els.batchConvertQuality?.value || 90),
+    maxWidth: Number(els.batchConvertMaxWidth?.value || 0),
+    maxHeight: Number(els.batchConvertMaxHeight?.value || 0),
+    noUpscale: !!els.batchConvertNoUpscale?.checked,
+  };
+}
+
+async function loadConvertCapabilities(force = false) {
+  if (state.batch.convertFormats && !force) {
+    renderConvertFormats();
+    return;
+  }
+  try {
+    const data = await api('/api/convert/capabilities');
+    state.batch.convertFormats = Array.isArray(data?.formats) ? data.formats : [];
+    renderConvertFormats();
+  } catch (error) {
+    // keep static options; show hint
+    if (els.batchConvertFormatsHint) {
+      els.batchConvertFormatsHint.textContent = `No se pudieron consultar los formatos disponibles: ${error.message}`;
+    }
+  }
+}
+
+function renderConvertFormats() {
+  const formats = state.batch.convertFormats;
+  const select = els.batchConvertFormat;
+  if (!select || !Array.isArray(formats) || !formats.length) return;
+  const previous = select.value || 'jpg';
+  select.innerHTML = '';
+  for (const fmt of formats) {
+    const option = document.createElement('option');
+    option.value = fmt.id;
+    option.textContent = `${fmt.label} (.${fmt.ext})${fmt.available ? '' : ' — no disponible'}`;
+    option.disabled = !fmt.available;
+    select.appendChild(option);
+  }
+  const available = formats.find((f) => f.id === previous && f.available);
+  const first = formats.find((f) => f.available);
+  select.value = available ? previous : (first ? first.id : previous);
+  const current = formats.find((f) => f.id === select.value);
+  if (els.batchConvertQuality) {
+    const supportsQ = current ? !!current.supportsQuality : true;
+    els.batchConvertQuality.disabled = !supportsQ || !els.batchConvertToggle?.checked;
+  }
+  if (els.batchConvertFormatsHint) {
+    const missing = formats.filter((f) => !f.available).map((f) => f.label);
+    els.batchConvertFormatsHint.textContent = missing.length
+      ? `No disponibles en este sistema: ${missing.join(', ')}.`
+      : 'Todos los formatos están disponibles.';
+  }
+}
+
+function applyBatchSectionVisibility() {
+  const detectOn = !!els.batchDetectToggle?.checked;
+  const upscaleOn = !!els.batchUpscaleToggle?.checked;
+  const grayOn = !!els.batchGrayToggle?.checked;
+  const convertOn = !!els.batchConvertToggle?.checked;
+
+  if (els.batchDetectPanel) els.batchDetectPanel.hidden = !detectOn || state.collapse.batchDetect === true;
+  if (els.batchDetectCollapse) {
+    els.batchDetectCollapse.hidden = !detectOn;
+    els.batchDetectCollapse.textContent = state.collapse.batchDetect ? 'Mostrar' : 'Ocultar';
+    els.batchDetectCollapse.setAttribute('aria-expanded', String(!state.collapse.batchDetect));
+  }
+
+  if (els.batchUpscalePanel) els.batchUpscalePanel.hidden = !upscaleOn || state.collapse.batchUpscale === true;
+  if (els.batchUpscaleCollapse) {
+    els.batchUpscaleCollapse.hidden = !upscaleOn;
+    els.batchUpscaleCollapse.textContent = state.collapse.batchUpscale ? 'Mostrar' : 'Ocultar';
+    els.batchUpscaleCollapse.setAttribute('aria-expanded', String(!state.collapse.batchUpscale));
+  }
+
+  if (els.batchGrayPanel) els.batchGrayPanel.hidden = !grayOn || state.collapse.batchGray === true;
+  if (els.batchGrayCollapse) {
+    els.batchGrayCollapse.hidden = !grayOn;
+    els.batchGrayCollapse.textContent = state.collapse.batchGray ? 'Mostrar' : 'Ocultar';
+    els.batchGrayCollapse.setAttribute('aria-expanded', String(!state.collapse.batchGray));
+  }
+
+  if (els.batchConvertPanel) els.batchConvertPanel.hidden = !convertOn || state.collapse.batchConvert === true;
+  if (els.batchConvertCollapse) {
+    els.batchConvertCollapse.hidden = !convertOn;
+    els.batchConvertCollapse.textContent = state.collapse.batchConvert ? 'Mostrar' : 'Ocultar';
+    els.batchConvertCollapse.setAttribute('aria-expanded', String(!state.collapse.batchConvert));
+  }
 }
 
 function updateBatchControls() {
@@ -2243,96 +2391,79 @@ function updateBatchControls() {
   const resumable = !!(job && job.canResume);
   const hasFolder = !!els.batchFolder.value.trim();
   const locked = busy || state.batch.startInFlight || state.batch.resumeInFlight;
-  const upscaleOn = !!els.batchUpscaleToggle.checked;
+
+  const detectOn = !!els.batchDetectToggle?.checked;
+  const upscaleOn = !!els.batchUpscaleToggle?.checked;
+  const grayOn = !!els.batchGrayToggle?.checked;
+  const convertOn = !!els.batchConvertToggle?.checked;
   const group = state.upscale.batch;
   const upscaleOk = !upscaleOn || !!group.model?.ok;
   const downloading = !!(upscaleOn && group.download?.canCancel);
-  const grayOn = !!els.batchGrayToggle.checked;
   const inPlace = !!els.batchInPlace.checked;
   const outputOn = !!els.batchOutputToggle.checked && !inPlace;
   const hasOutput = !!els.batchOutputDir.value.trim();
+  const steps = batchStepsFromUI();
+  const hasSteps = steps.length > 0;
 
   els.batchFolder.disabled = locked;
   els.btnBatchBrowse.disabled = locked;
   els.batchInPlace.disabled = locked;
   els.batchOverwrite.disabled = locked;
-  els.batchRtl.disabled = locked;
   els.batchExtensions.disabled = locked;
-  els.batchUpscaleToggle.disabled = locked;
-  els.batchGrayToggle.disabled = locked;
   els.batchOutputToggle.disabled = locked || inPlace;
   els.batchOutputDir.disabled = locked || !outputOn;
   els.btnBatchOutputBrowse.disabled = locked || !outputOn;
-  if (!outputOn) els.batchOutputRow.hidden = true;
+  els.batchOutputRow.hidden = !outputOn;
+
+  if (els.batchDetectToggle) els.batchDetectToggle.disabled = locked;
+  if (els.batchRtl) els.batchRtl.disabled = locked || !detectOn;
+  if (els.batchUpscaleToggle) els.batchUpscaleToggle.disabled = locked;
+  if (els.batchGrayToggle) els.batchGrayToggle.disabled = locked;
+  if (els.batchConvertToggle) els.batchConvertToggle.disabled = locked;
 
   if (upscaleOn && group.els) {
     for (const element of [
-      group.els.modelDir,
-      group.els.modelBrowse,
-      group.els.modelCheck,
-      group.els.modelSelect,
-      group.els.scale,
-      group.els.format,
-      group.els.quality,
-      group.els.blend,
-      group.els.sharpen,
+      group.els.modelDir, group.els.modelBrowse, group.els.modelCheck,
+      group.els.modelSelect, group.els.scale, group.els.format,
+      group.els.quality, group.els.blend, group.els.sharpen,
     ]) {
       if (element) element.disabled = locked || downloading;
     }
   }
 
+  if (convertOn) {
+    for (const el of [els.batchConvertFormat, els.batchConvertQuality, els.batchConvertMaxWidth, els.batchConvertMaxHeight, els.batchConvertNoUpscale]) {
+      if (el) el.disabled = locked;
+    }
+    const fmt = (state.batch.convertFormats || []).find((f) => f.id === els.batchConvertFormat?.value);
+    if (els.batchConvertQuality) els.batchConvertQuality.disabled = locked || !(fmt ? fmt.supportsQuality : true);
+  }
+
   els.btnBatchStart.disabled =
-    locked ||
-    !hasFolder ||
-    !canDetect ||
-    !upscaleOk ||
-    downloading ||
-    (outputOn && !hasOutput);
+    locked || !hasFolder || !hasSteps || (detectOn && !canDetect) || !upscaleOk || downloading || (outputOn && !hasOutput);
   els.btnBatchStart.textContent = state.batch.startInFlight
     ? 'Iniciando…'
-    : upscaleOn && grayOn
-      ? 'Reescalar, convertir y detectar'
-      : upscaleOn
-        ? 'Reescalar y detectar'
-        : grayOn
-          ? 'Convertir y detectar'
-          : 'Iniciar detección';
+    : batchActionLabel(steps, false) || 'Iniciar proceso';
   els.btnBatchCancel.hidden = !busy;
-  els.btnBatchCancel.disabled = !busy || job.status === 'pausing';
-  els.btnBatchCancel.textContent =
-    job && job.status === 'pausing' ? 'Parando…' : 'Parar';
+  els.btnBatchCancel.disabled = !busy || (job && job.status === 'pausing');
+  els.btnBatchCancel.textContent = job && job.status === 'pausing' ? 'Parando…' : 'Parar';
   els.btnBatchResume.hidden = !resumable;
   els.btnBatchResume.disabled = !resumable || state.batch.resumeInFlight;
-  els.btnBatchResume.textContent = state.batch.resumeInFlight
-    ? 'Reanudando…'
-    : 'Reanudar';
+  els.btnBatchResume.textContent = state.batch.resumeInFlight ? 'Reanudando…' : 'Reanudar';
 
-  if (!canDetect) {
-    els.batchHint.textContent =
-      'El modelo de detección no está disponible en este servidor.';
+  if (!hasSteps) {
+    els.batchHint.textContent = 'Selecciona al menos una operación para el lote.';
+  } else if (detectOn && !canDetect) {
+    els.batchHint.textContent = 'El modelo de detección no está disponible en este servidor.';
   } else if (upscaleOn && !upscaleOk) {
-    els.batchHint.textContent =
-      'Comprueba o descarga el modelo de reescalado para poder continuar.';
+    els.batchHint.textContent = 'Comprueba o descarga el modelo de reescalado para poder continuar.';
   } else if (outputOn && !hasOutput) {
-    els.batchHint.textContent =
-      'Elige la carpeta de salida o desactiva «Guardar en una carpeta de salida».';
+    els.batchHint.textContent = 'Elige la carpeta de salida o desactiva «Guardar en una carpeta de salida».';
   } else if (!hasFolder) {
-    els.batchHint.textContent =
-      'Elige una carpeta y pulsa «Iniciar detección».';
+    els.batchHint.textContent = 'Elige una carpeta y pulsa el botón para iniciar.';
   } else if (!job) {
-    const steps = [
-      upscaleOn ? 'reescalarán' : null,
-      grayOn ? 'convertirán a blanco y negro' : null,
-      'detectarán',
-    ].filter(Boolean);
-    const action =
-      steps.length === 1
-        ? `Se ${steps[0]}`
-        : `Se ${steps.slice(0, -1).join(', ')} y ${steps[steps.length - 1]}`;
-    const destination = outputOn
-      ? ` y se guardarán en ${els.batchOutputDir.value.trim()}`
-      : '';
-    els.batchHint.textContent = `${action} los cómics de ${els.batchFolder.value.trim()}${destination}.`;
+    const destination = outputOn ? ` y se guardarán en ${els.batchOutputDir.value.trim()}` : '';
+    els.batchHint.textContent = `${batchActionLabel(steps, false)} en los cómics de ${els.batchFolder.value.trim()}${destination}.`;
   }
   updateGrayControls('batch');
 }
@@ -2343,8 +2474,7 @@ function renderBatchList(job) {
   if (!job) {
     const empty = document.createElement('div');
     empty.className = 'batch-empty';
-    empty.textContent =
-      'Todavía no hay ningún lote. Selecciona una carpeta para empezar.';
+    empty.textContent = 'Todavía no hay ningún lote. Selecciona una carpeta para empezar.';
     list.appendChild(empty);
     return;
   }
@@ -2370,7 +2500,7 @@ function renderBatchList(job) {
     } else if (item.status === 'error') {
       detail.textContent = item.error || 'No se pudo procesar.';
     } else if (item.status === 'running') {
-      detail.textContent = 'Detectando paneles…';
+      detail.textContent = batchActionLabel(batchActiveSteps(job), true) || 'Procesando…';
     } else {
       detail.textContent = `Salida: ${basename(item.output)}`;
     }
@@ -2378,7 +2508,7 @@ function renderBatchList(job) {
 
     const badge = document.createElement('span');
     badge.className = 'batch-item-badge';
-    badge.textContent = batchItemLabel(item.status);
+    badge.textContent = batchItemLabel(item.status, job);
 
     row.append(dot, main, badge);
     list.appendChild(row);
@@ -2400,9 +2530,11 @@ function renderBatchJob() {
   const total = job.total || 0;
   const finished = job.finished || 0;
   const percent = total ? Math.round((finished / total) * 100) : 0;
+  const steps = batchActiveSteps(job);
+  const actionGerund = batchActionLabel(steps, true) || 'Procesando…';
   els.batchProgress.hidden = false;
   els.batchProgressLabel.textContent = job.current
-    ? `Procesando ${job.current}`
+    ? `${actionGerund.replace(/…$/, '')}: ${job.current}`
     : job.status === 'completed'
       ? 'Lote completado'
       : job.status === 'paused' || job.status === 'cancelled'
@@ -2425,8 +2557,7 @@ function renderBatchJob() {
   } else if (job.status === 'paused' || job.status === 'cancelled') {
     els.batchHint.textContent = `Lote en pausa tras ${finished} de ${total} cómics. Pulsa «Reanudar» para continuar.`;
   } else if (job.status === 'pausing') {
-    els.batchHint.textContent =
-      'Parando tras el cómic actual. Espera a que termine la detección en curso.';
+    els.batchHint.textContent = 'Parando tras el cómic actual. Espera a que termine el proceso en curso.';
   } else if (job.status === 'running') {
     els.batchHint.textContent = `${job.total} cómic${job.total === 1 ? '' : 's'} en ${job.folder}`;
   }
@@ -2510,14 +2641,31 @@ async function startBatch() {
     els.batchOutputDir.focus();
     return;
   }
-  const upscaleOn = !!els.batchUpscaleToggle.checked;
+
+  const detectOn = !!els.batchDetectToggle?.checked;
+  const upscaleOn = !!els.batchUpscaleToggle?.checked;
+  const grayOn = !!els.batchGrayToggle?.checked;
+  const convertOn = !!els.batchConvertToggle?.checked;
+  if (!detectOn && !upscaleOn && !grayOn && !convertOn) {
+    showToast('Selecciona al menos una operación.', 'error', 3000);
+    return;
+  }
+
   const upscaleConfig = upscaleOn ? collectUpscaleConfig('batch') : null;
   if (upscaleOn && !state.upscale.batch.model?.ok) {
     showToast('El modelo de reescalado no está listo.', 'error', 3200);
     return;
   }
-  const grayOn = !!els.batchGrayToggle.checked;
   const grayConfig = grayOn ? collectGrayConfig('batch') : null;
+  const convertConfig = convertOn ? collectConvertConfig() : null;
+  if (convertOn && convertConfig) {
+    const fmt = (state.batch.convertFormats || []).find((f) => f.id === convertConfig.format);
+    if (fmt && !fmt.available) {
+      showToast(`El formato ${fmt.label} no está disponible en este sistema.`, 'error', 4500);
+      return;
+    }
+  }
+
   state.batch.startInFlight = true;
   updateBatchControls();
   try {
@@ -2525,15 +2673,15 @@ async function startBatch() {
       method: 'POST',
       body: {
         folder,
-        inPlace: els.batchInPlace.checked,
-        overwrite: els.batchOverwrite.checked,
-        rtl: els.batchRtl.checked,
+        inPlace: !!els.batchInPlace.checked,
+        overwrite: !!els.batchOverwrite.checked,
+        rtl: !!els.batchRtl?.checked,
+        detect: detectOn,
         outputDir: outputOn ? outputDir : null,
         extensions: extensionFilter(els.batchExtensions.value),
-        upscale: upscaleOn
-          ? { enabled: true, ...upscaleConfig }
-          : { enabled: false },
+        upscale: upscaleOn ? { enabled: true, ...upscaleConfig } : { enabled: false },
         gray: grayOn ? { enabled: true, ...grayConfig } : { enabled: false },
+        convert: convertOn ? convertConfig : { enabled: false },
       },
     });
     state.batch.notified = null;
@@ -2920,28 +3068,20 @@ function toggleEditorUpscaleCollapse() {
   applyEditorUpscaleVisibility();
 }
 
-function applyBatchUpscaleVisibility() {
-  const enabled = els.batchUpscaleToggle.checked;
-  const collapsed = state.collapse.batchUpscale;
-  els.batchUpscaleCollapseRow.hidden = !enabled;
-  els.batchUpscalePanel.hidden = !enabled || collapsed;
-  updateCollapseButton(els.batchUpscaleCollapse, collapsed);
-}
-
 function toggleBatchUpscale() {
   const enabled = els.batchUpscaleToggle.checked;
   if (enabled) {
     state.collapse.batchUpscale = false;
     mountUpscalePanel('batch');
   }
-  applyBatchUpscaleVisibility();
+  applyBatchSectionVisibility();
   updateBatchControls();
 }
 
 function toggleBatchUpscaleCollapse() {
   if (!els.batchUpscaleToggle.checked) return;
   state.collapse.batchUpscale = !state.collapse.batchUpscale;
-  applyBatchUpscaleVisibility();
+  applyBatchSectionVisibility();
 }
 
 function toggleBatchOutput() {
@@ -3261,28 +3401,42 @@ function toggleEditorGrayCollapse() {
   applyEditorGrayVisibility();
 }
 
-function applyBatchGrayVisibility() {
-  const enabled = els.batchGrayToggle.checked;
-  const collapsed = state.collapse.batchGray;
-  els.batchGrayCollapseRow.hidden = !enabled;
-  els.batchGrayPanel.hidden = !enabled || collapsed;
-  updateCollapseButton(els.batchGrayCollapse, collapsed);
-}
-
 function toggleBatchGray() {
   const enabled = els.batchGrayToggle.checked;
   if (enabled) {
     state.collapse.batchGray = false;
     mountGrayPanel('batch');
   }
-  applyBatchGrayVisibility();
+  applyBatchSectionVisibility();
   updateBatchControls();
 }
 
 function toggleBatchGrayCollapse() {
   if (!els.batchGrayToggle.checked) return;
   state.collapse.batchGray = !state.collapse.batchGray;
-  applyBatchGrayVisibility();
+  applyBatchSectionVisibility();
+}
+
+function toggleBatchDetect() {
+  applyBatchSectionVisibility();
+  updateBatchControls();
+}
+
+function toggleBatchDetectCollapse() {
+  if (!els.batchDetectToggle.checked) return;
+  state.collapse.batchDetect = !state.collapse.batchDetect;
+  applyBatchSectionVisibility();
+}
+
+function toggleBatchConvert() {
+  applyBatchSectionVisibility();
+  updateBatchControls();
+}
+
+function toggleBatchConvertCollapse() {
+  if (!els.batchConvertToggle.checked) return;
+  state.collapse.batchConvert = !state.collapse.batchConvert;
+  applyBatchSectionVisibility();
 }
 
 async function workEditorGray() {
@@ -3357,6 +3511,24 @@ function bindEvents() {
   els.editorGrayWork.addEventListener('click', workEditorGray);
   els.batchGrayToggle.addEventListener('change', toggleBatchGray);
   els.batchGrayCollapse.addEventListener('click', toggleBatchGrayCollapse);
+  els.batchDetectToggle.addEventListener('change', toggleBatchDetect);
+  els.batchDetectCollapse.addEventListener('click', toggleBatchDetectCollapse);
+  els.batchConvertToggle.addEventListener('change', toggleBatchConvert);
+  els.batchConvertCollapse.addEventListener('click', toggleBatchConvertCollapse);
+  for (const element of [
+    els.batchConvertFormat,
+    els.batchConvertQuality,
+    els.batchConvertMaxWidth,
+    els.batchConvertMaxHeight,
+    els.batchConvertNoUpscale,
+    els.batchRtl,
+  ]) {
+    if (!element) continue;
+    element.addEventListener('change', updateBatchControls);
+    if (element.tagName === 'INPUT' && element.type !== 'checkbox') {
+      element.addEventListener('input', updateBatchControls);
+    }
+  }
   els.btnBatchStart.addEventListener('click', startBatch);
   els.btnBatchCancel.addEventListener('click', stopBatch);
   els.btnBatchResume.addEventListener('click', resumeBatch);

@@ -464,6 +464,112 @@ class EditorAppTest(unittest.TestCase):
         self.assertEqual(2, gray.call_count)
         self.assertEqual(2, snapshot["success"])
 
+    def test_batch_converts_without_detection(self) -> None:
+        app = EditorApp(
+            None, None, model_path=None, batch_state_path=self.root / "state/batch.json"
+        )
+        self.apps.append(app)
+
+        with patch("cbx2_editor.process_comic") as process, patch(
+            "cbx2_editor.MangaPanelDetector"
+        ) as detector:
+            started = app.start_batch(
+                str(self.root),
+                detect=False,
+                convert={"enabled": True, "format": "webp", "quality": 80},
+            )
+            self.assertEqual(2, started["total"])
+
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "completed":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not finish")
+
+        self.assertEqual("completed", snapshot["status"])
+        self.assertEqual(2, snapshot["success"])
+        self.assertFalse(detector.called)
+        self.assertFalse(process.called)
+        for comic, page in (
+            ("one.cbxy.cbz", "one-page"),
+            ("two.cbxy.cbz", "two-page"),
+        ):
+            with zipfile.ZipFile(self.root / comic) as archive:
+                entries = archive.namelist()
+                document = json.loads(archive.read(f"cbxy/{page}.json"))
+            self.assertIn(f"{page}.webp", entries)
+            self.assertNotIn(f"{page}.jpg", entries)
+            self.assertIn(f"cbxy/{page}.json", entries)
+            self.assertEqual(f"{page}.webp", document["page"])
+
+    def test_convert_only_batch_survives_a_pause(self) -> None:
+        state_path = self.root / "state" / "batch.json"
+        app = EditorApp(None, None, model_path=None, batch_state_path=state_path)
+        self.apps.append(app)
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_convert(*args, **kwargs) -> int:
+            started.set()
+            release.wait(timeout=5)
+            return 1
+
+        with patch("cbx2_editor.convert_comic", side_effect=fake_convert):
+            job = app.start_batch(
+                str(self.root),
+                detect=False,
+                convert={"enabled": True, "format": "webp", "maxWidth": 600},
+            )
+            self.assertTrue(started.wait(timeout=2))
+            paused = app.stop_batch(job["id"])["job"]
+            self.assertEqual("pausing", paused["status"])
+            release.set()
+
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                snapshot = app.batch_status()["job"]
+                if snapshot["status"] == "paused":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("batch job did not pause")
+
+        self.assertEqual(False, snapshot["detect"])
+        self.assertEqual(
+            {"format": "webp", "quality": 90, "maxWidth": 600, "maxHeight": 0, "noUpscale": True},
+            snapshot["convert"],
+        )
+        self.assertTrue(snapshot["canResume"])
+
+        restored = EditorApp(
+            None, None, model_path=None, batch_state_path=state_path
+        )
+        self.apps.append(restored)
+        resumed = restored.batch_status()["job"]
+        self.assertEqual("paused", resumed["status"])
+        self.assertEqual(False, resumed["detect"])
+        self.assertEqual("webp", resumed["convert"]["format"])
+
+    def test_batch_requires_at_least_one_operation(self) -> None:
+        app = self.make_app()
+        with self.assertRaises(EditorError) as context:
+            app.start_batch(str(self.root), detect=False)
+        self.assertEqual(400, context.exception.status)
+
+    def test_batch_rejects_unavailable_convert_format(self) -> None:
+        app = self.make_app()
+        with self.assertRaises(EditorError) as context:
+            app.start_batch(
+                str(self.root),
+                detect=False,
+                convert={"enabled": True, "format": "bmp"},
+            )
+        self.assertEqual(422, context.exception.status)
+
     def test_upscale_session_can_skip_detection(self) -> None:
         app = self.make_app()
         app.open_comic(str(self.comic_one))
@@ -881,7 +987,12 @@ class HttpApiTest(unittest.TestCase):
                 ),
             )
 
-        self.app = EditorApp(None, None, model_path=None)
+        self.app = EditorApp(
+            None,
+            None,
+            model_path=None,
+            batch_state_path=self.root / "state/batch.json",
+        )
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), EditorRequestHandler)
         self.server.daemon_threads = True
         self.server.app = self.app  # type: ignore[attr-defined]
@@ -1012,6 +1123,53 @@ class HttpApiTest(unittest.TestCase):
             document = json.loads(archive.read("cbxy/page-001.json"))
         self.assertEqual(200, document["width"])
         self.assertEqual(300, document["height"])
+
+    def test_convert_capabilities_endpoint(self) -> None:
+        status, payload = self.request("/api/convert/capabilities")
+        self.assertEqual(200, status)
+        self.assertEqual(
+            {"jpg", "webp", "png", "avif", "jxl"},
+            {item["id"] for item in payload["formats"]},
+        )
+
+    def test_batch_start_endpoint_converts_in_place_without_detection(self) -> None:
+        status, payload = self.request(
+            "/api/batch/start",
+            "POST",
+            {
+                "folder": str(self.root),
+                "inPlace": True,
+                "detect": False,
+                "convert": {"enabled": True, "format": "webp", "maxWidth": 200},
+            },
+            {"X-Editor": "cbxy"},
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(1, payload["total"])
+
+        snapshot: dict = {}
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            _, snapshot = self.request("/api/batch/status")
+            if snapshot["job"]["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("batch job did not finish")
+
+        job = snapshot["job"]
+        self.assertEqual("completed", job["status"])
+        self.assertEqual(1, job["success"])
+        self.assertEqual("api.cbz", Path(job["items"][0]["output"]).name)
+        with zipfile.ZipFile(self.comic) as archive:
+            entries = archive.namelist()
+            document = json.loads(archive.read("cbxy/api-page.json"))
+        self.assertIn("api-page.webp", entries)
+        self.assertNotIn("api-page.jpg", entries)
+        self.assertEqual("api-page.webp", document["page"])
+        self.assertEqual(200, document["width"])
+        self.assertEqual(300, document["height"])
+        self.assertEqual(1, len(document["panels"]))
 
     def test_batch_status_endpoint_and_mutation_header(self) -> None:
         status, payload = self.request("/api/batch/status")

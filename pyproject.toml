@@ -21,7 +21,7 @@ dependencies = [
 "cbx2.0-tool-edit" = "cbx2_editor:main"
 
 [tool.setuptools]
-py-modules = ["cbx2_tool", "cbx2_editor", "cbx2_upscale", "cbx2_gray"]
+py-modules = ["cbx2_tool", "cbx2_editor", "cbx2_upscale", "cbx2_gray", "cbx2_convert"]
 packages = ["cbx2_editor_web"]
 
 [tool.setuptools.package-data]

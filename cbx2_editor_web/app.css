@@ -1938,6 +1938,79 @@ button:disabled {
   width: 100%;
 }
 
+/* Sections del Lote: cada operation is a combinable block */
+.batch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.batch-section .upscale-panel {
+  margin-top: 0;
+  max-height: 38vh;
+}
+
+.upscale-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 10px;
+}
+
+.upscale-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.upscale-field > span {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.upscale-field select,
+.upscale-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  outline: none;
+  background: #0a0d13;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.upscale-field select,
+.upscale-field .page-select {
+  max-width: none;
+}
+
+.upscale-field select:focus,
+.upscale-field input:focus {
+  border-color: var(--accent);
+}
+
+.upscale-field input:disabled,
+.upscale-field select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.upscale-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 /* Blanco y negro para e-ink */
 .gray-options-inner .batch-hint {
   margin: 0;
