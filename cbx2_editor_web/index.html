@@ -493,6 +493,38 @@
       </section>
     </div>
 
+    <div id="resumeModal" class="modal" hidden>
+      <div class="modal-backdrop"></div>
+      <section
+        class="modal-card resume-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="resumeTitle"
+      >
+        <header class="modal-head">
+          <div>
+            <h2 id="resumeTitle">Sesión sin guardar</h2>
+            <p id="resumeSubtitle"></p>
+          </div>
+        </header>
+        <div class="resume-body">
+          <p id="resumeInfo" class="resume-info"></p>
+        </div>
+        <footer class="modal-foot">
+          <div class="modal-foot-row">
+            <div class="modal-actions">
+              <button id="resumeDiscard" class="btn ghost" type="button">
+                Empezar de cero
+              </button>
+              <button id="resumeContinue" class="btn primary" type="button">
+                Continuar donde lo dejé
+              </button>
+            </div>
+          </div>
+        </footer>
+      </section>
+    </div>
+
     <template id="grayOptionsTemplate">
       <div class="upscale-options-inner gray-options-inner">
         <label class="batch-field">

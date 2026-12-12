@@ -40,6 +40,7 @@ const state = {
   history: new Map(),
   loadToken: 0,
   pendingOpenPath: null,
+  resumePrompt: null,
   fileDialog: {
     mode: 'open',
     data: null,
@@ -139,6 +140,12 @@ const els = {
   readingOrderClose: $('readingOrderClose'),
   readingOrderLtr: $('readingOrderLtr'),
   readingOrderRtl: $('readingOrderRtl'),
+  resumeModal: $('resumeModal'),
+  resumeTitle: $('resumeTitle'),
+  resumeSubtitle: $('resumeSubtitle'),
+  resumeInfo: $('resumeInfo'),
+  resumeContinue: $('resumeContinue'),
+  resumeDiscard: $('resumeDiscard'),
   batchFolder: $('batchFolder'),
   btnBatchBrowse: $('btnBatchBrowse'),
   batchInPlace: $('batchInPlace'),
@@ -309,9 +316,16 @@ function updateOrderControls() {
 
 function updateFileInfo() {
   if (state.session?.comic) {
-    els.fileInfo.textContent = `${state.session.comic} · ${state.session.pages.length} páginas`;
+    const working = state.session.working || state.session.comic;
+    const label =
+      working === state.session.comic
+        ? working
+        : `${working} · desde ${state.session.comic}`;
+    els.fileInfo.textContent = `${label} · ${state.session.pages.length} páginas`;
+    els.fileInfo.title = state.session.source || '';
   } else {
     els.fileInfo.textContent = 'Ningún cómic abierto';
+    els.fileInfo.title = '';
   }
 }
 
@@ -1594,16 +1608,14 @@ async function openSelectedComic() {
   );
   const path = entry ? entry.path : joinPath(data.path, dialog.selected);
 
-  if (state.dirtyPages.size > 0 || state.session?.dirty) {
-    if (
-      !window.confirm(
-        'Hay cambios sin guardar. ¿Quieres abrir otro cómic y descartarlos?',
-      )
-    ) {
+  if (state.dirtyPages.size) {
+    try {
+      await flushSync();
+    } catch (error) {
+      showToast(`No se pudo guardar la sesión antes de abrir: ${error.message}`, 'error', 5000);
       return;
     }
   }
-
   closeFileDialog(true);
   showReadingOrder(path);
 }
@@ -1710,6 +1722,37 @@ function scheduleSync(index) {
     });
   }, 450);
   state.timers.set(index, timer);
+}
+
+function flushDraftsOnHide() {
+  if (state.session?.comic) {
+    try {
+      fetch('/api/session/view', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Editor': 'cbxy' },
+        body: JSON.stringify({ pageIndex: state.pageIndex }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {
+      // Ignore: the page is already leaving.
+    }
+  }
+  for (const index of state.dirtyPages) {
+    const page = state.cache.get(index);
+    if (!page) continue;
+    try {
+      fetch(`/api/page/${index}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-Editor': 'cbxy' },
+        body: JSON.stringify({
+          panels: page.panels.map((panel) => ({ ...panel })),
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {
+      // Leaving the page must never be blocked by persistence errors.
+    }
+  }
 }
 
 async function flushSync() {
@@ -1941,8 +1984,122 @@ function detectionToast(detection) {
   }
 }
 
+function formatSessionDate(value) {
+  if (!value) return '';
+  try {
+    return new Date(value * 1000).toLocaleString();
+  } catch (_) {
+    return '';
+  }
+}
+
+function showResumePrompt(session) {
+  const pending = session?.pendingState;
+  if (!pending || (!pending.resume && !pending.savedElsewhere)) {
+    return Promise.resolve('none');
+  }
+  return new Promise((resolve) => {
+    state.resumePrompt = { resolve, session, pending };
+    const resume = pending.resume;
+    const elsewhere = pending.savedElsewhere;
+    if (resume) {
+      const pages =
+        resume.editedPages === 1
+          ? '1 página con cambios pendientes'
+          : `${resume.editedPages} páginas con cambios pendientes`;
+      const when = formatSessionDate(resume.savedAt);
+      els.resumeTitle.textContent = 'Sesión sin guardar';
+      els.resumeSubtitle.textContent = `Hay cambios pendientes de ${session.comic || 'este cómic'}.`;
+      els.resumeInfo.textContent = `Se guardó una sesión con ${pages}${
+        when ? ` el ${when}` : ''
+      }. ¿Quieres continuar donde lo dejaste?`;
+      els.resumeContinue.textContent = 'Continuar donde lo dejé';
+      els.resumeDiscard.textContent = 'Empezar de cero';
+    } else {
+      const when = formatSessionDate(elsewhere.savedAt);
+      els.resumeTitle.textContent = 'Copia guardada disponible';
+      els.resumeSubtitle.textContent = `La última edición de ${session.comic || 'este cómic'} se guardó en otro archivo.`;
+      els.resumeInfo.textContent = `${basename(elsewhere.path)}${
+        when ? ` · ${when}` : ''
+      }. ¿Quieres abrir esa copia para seguir editando?`;
+      els.resumeContinue.textContent = 'Abrir copia guardada';
+      els.resumeDiscard.textContent = 'Seguir con el original';
+    }
+    els.resumeModal.hidden = false;
+    els.resumeContinue.focus();
+  });
+}
+
+function resolveResume(action) {
+  const prompt = state.resumePrompt;
+  if (!prompt) return;
+  state.resumePrompt = null;
+  els.resumeModal.hidden = true;
+  prompt.resolve(action);
+}
+
+function resumePrimary() {
+  const prompt = state.resumePrompt;
+  if (!prompt) return;
+  resolveResume(prompt.pending.resume ? 'restore' : 'open-saved');
+}
+
+function resumeSecondary() {
+  const prompt = state.resumePrompt;
+  if (!prompt) return;
+  resolveResume(prompt.pending.resume ? 'discard' : 'keep-original');
+}
+
+async function resolvePendingState(session) {
+  const notices = [];
+  let current = session;
+  while (current?.pendingState) {
+    const action = await showResumePrompt(current);
+    if (action === 'none') break;
+    try {
+      if (action === 'open-saved') {
+        const saved = current.pendingState?.savedElsewhere;
+        if (!saved?.path) break;
+        current = await api('/api/open', {
+          method: 'POST',
+          body: { path: saved.path, rtl: !!current.rtl },
+        });
+        notices.push(`Abierto ${basename(saved.path)}.`);
+        continue;
+      }
+      const edited = current.pendingState?.resume?.editedPages || 0;
+      const endpoint =
+        action === 'restore'
+          ? '/api/session/state/restore'
+          : action === 'discard'
+            ? '/api/session/state/discard'
+            : '/api/session/state/continue';
+      current = await api(endpoint, { method: 'POST', body: {} });
+      if (action === 'restore') {
+        notices.push(
+          `Sesión restaurada (${edited} página${edited === 1 ? '' : 's'}).`,
+        );
+      } else if (action === 'discard') {
+        notices.push('Sesión anterior descartada.');
+      } else {
+        notices.push('Continuando con el original.');
+      }
+    } catch (error) {
+      showToast(`No se pudo resolver la sesión: ${error.message}`, 'error', 6000);
+      break;
+    }
+  }
+  return { session: current, notices };
+}
+
 async function applyDetectedSession(session, options = {}) {
-  const pageIndex = options.pageIndex ?? 0;
+  let notices = [];
+  if (session?.pendingState) {
+    const resolved = await resolvePendingState(session);
+    session = resolved.session;
+    notices = resolved.notices;
+  }
+  const pageIndex = options.pageIndex ?? session?.resumePageIndex ?? 0;
   const detection = session ? session.detection : null;
 
   if (detectionInProgress(detection)) {
@@ -1962,11 +2119,15 @@ async function applyDetectedSession(session, options = {}) {
       /* fall back to the payload we already have */
     }
     await applySession(fresh, pageIndex);
-    if (options.notify) showToast(options.notify, 'success', 3200);
+    if (notices.length || options.notify) {
+      showToast([...notices, options.notify].filter(Boolean).join(' '), 'success', 4200);
+    }
     detectionToast(result);
   } else {
     await applySession(session, pageIndex);
-    if (options.notify) showToast(options.notify, 'success', 3200);
+    if (notices.length || options.notify) {
+      showToast([...notices, options.notify].filter(Boolean).join(' '), 'success', 4200);
+    }
     detectionToast(detection);
   }
 }
@@ -2064,6 +2225,12 @@ async function loadPage(index, options = {}) {
 
   state.page = page;
   state.selected = page.panels.length ? 0 : -1;
+  if (state.session?.comic) {
+    api('/api/session/view', {
+      method: 'POST',
+      body: { pageIndex: target },
+    }).catch(() => {});
+  }
   updatePageChrome();
   renderPanelList();
   layoutPage();
@@ -2099,6 +2266,13 @@ async function loadPage(index, options = {}) {
 }
 
 function onKeyDown(event) {
+  if (!els.resumeModal.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      resumeSecondary();
+    }
+    return;
+  }
   if (!els.readingOrderModal.hidden) {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -3576,6 +3750,8 @@ function bindEvents() {
   els.readingOrderLtr.addEventListener('click', () => openWithReadingOrder(false));
   els.readingOrderRtl.addEventListener('click', () => openWithReadingOrder(true));
   els.readingOrderClose.addEventListener('click', hideReadingOrder);
+  els.resumeContinue.addEventListener('click', resumePrimary);
+  els.resumeDiscard.addEventListener('click', resumeSecondary);
   const readingBackdrop = els.readingOrderModal.querySelector(
     '[data-close-reading-order]',
   );
@@ -3616,10 +3792,9 @@ function bindEvents() {
     drawOverlay();
   });
   window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('beforeunload', (event) => {
-    if (!state.dirtyPages.size) return;
-    event.preventDefault();
-    event.returnValue = '';
+  window.addEventListener('pagehide', flushDraftsOnHide);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDraftsOnHide();
   });
   els.viewport.addEventListener(
     'wheel',
@@ -3641,7 +3816,7 @@ async function init() {
   try {
     const session = await api('/api/session');
     const match = location.hash.match(/page=(\d+)/);
-    const initial = match ? Number.parseInt(match[1], 10) - 1 : 0;
+    const initial = match ? Number.parseInt(match[1], 10) - 1 : undefined;
     await applyDetectedSession(session, { pageIndex: initial });
     await refreshBatchStatus({ silent: true });
     updateBatchControls();

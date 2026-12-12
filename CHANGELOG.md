@@ -9,6 +9,14 @@ proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- El editor guarda automáticamente una sesión por cómic con los paneles sin
+  guardar y la última página, y pregunta al reabrir el archivo si quieres
+  continuar donde lo dejaste o empezar de cero.
+- Al guardar en otro archivo, el editor recuerda la copia de salida y ofrece
+  abrirla al reabrir el original, evitando editar sin querer el archivo antiguo.
+- Al reabrir una copia guardada, **Guardar** escribe sobre ella en lugar de
+  generar nombres duplicados como `.edited.edited.cbz`.
+
 - Conversión de format y resolución de los imágenes interior de a cómic, sin IA
   (module new `cbx2_convert.py`): recodifies each page as JPEG, WebP, PNG, AVIF
   o JPEG XL, only los formats that los Pillow installed can code; si guardado,
