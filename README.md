@@ -234,6 +234,28 @@ Las páginas que ya traen metadatos CBXY se conservan tal cual (no se vuelven a
 detectar), por lo que su orden no cambia; el diálogo afecta a las páginas que se
 detectan en esa apertura.
 
+### Continuar una sesión sin guardar
+
+El editor guarda automáticamente un estado por cómic con los borradores de
+paneles que aún no has guardado y la última página visitada. Si cierras el
+navegador, cambias de cómic o reinicias el servidor, al volver a abrir ese
+archivo aparece un diálogo:
+
+- **Continuar donde lo dejé**: recupera los paneles pendientes y la página.
+- **Empezar de cero**: descarta la sesión guardada y vuelve a los paneles del
+  archivo.
+
+Guardar en el CBZ limpia los borradores y conserva la página actual. Si guardaste
+en otro archivo, al abrir el original se ofrece **Abrir copia guardada** para
+evitar editar por error el archivo equivocado. Al reabrir esa copia, **Guardar**
+vuelve a escribir sobre ella y no genera nombres como `.edited.edited.cbz`.
+
+El estado se guarda en `~/.local/state/cbx2-tool/editor-state.json` (o en
+`%LOCALAPPDATA%\cbx2-tool\editor-state.json` en Windows). Puedes cambiar la ruta
+con la variable de entorno `CBX2_EDITOR_STATE`. Si el archivo del cómic cambia en
+disco, el estado anterior se ignora para no aplicar paneles a una versión
+distinta.
+
 ### Procesado por lotes
 
 La pestaña **Lote** del editor genera metadatos automáticamente para todos los
@@ -413,7 +435,8 @@ las coordenadas normalizadas de los paneles.
   archivo (`.cbz` o `.zip`). Si ya existe, pide confirmación antes de reemplazarlo.
   Exportar sin cambios también crea una copia. Al abrir un PDF, exportar genera un
   CBZ con cada página rasterizada a PNG (más los metadatos CBXY si has editado paneles).
-- Al abrir otro cómic con cambios pendientes, el editor avisa antes de descartarlos.
+- Al abrir otro cómic, la sesión pendiente se conserva y podrás continuarla al
+  volver a abrir el anterior; no se descartan los cambios.
 - La barra de ruta acepta rutas absolutas y relativas a la carpeta actual,
   además de URLs `file://` y `smb://`. Las URLs SMB se resuelven mediante GVFS:
   si el recurso no está montado, se intenta montar automáticamente; si el sistema

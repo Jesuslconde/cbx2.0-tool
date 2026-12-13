@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -23,6 +24,7 @@ from cbx2_editor import (
     EditorError,
     EditorRequestHandler,
     EditorSession,
+    EditorStateStore,
     _browser_image,
     batch_output_path,
     load_assets,
@@ -313,6 +315,272 @@ class EditorSessionTest(unittest.TestCase):
         self.assertFalse(session.session_payload()["canDetect"])
         with self.assertRaises(EditorError):
             session.detect_page(0)
+
+
+class EditorStateStoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tempdir.name)
+        self.source = self.root / "comic.cbz"
+        self.output = self.root / "comic.edited.cbz"
+        self.state_path = self.root / "state" / "editor.json"
+        self.original_page_one = [
+            {"x": 0.03, "y": 0.02, "w": 0.42, "h": 0.44}
+        ]
+        with zipfile.ZipFile(self.source, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("page-001.jpg", image_bytes())
+            archive.writestr("page-002.jpg", image_bytes())
+            archive.writestr(
+                "cbxy/page-001.json",
+                page_document("page-001.jpg", self.original_page_one),
+            )
+        self.sessions: list[EditorSession] = []
+
+    def tearDown(self) -> None:
+        for session in self.sessions:
+            session.close()
+        self.tempdir.cleanup()
+
+    def open_session(self, output: Path | None = None) -> EditorSession:
+        session = EditorSession(
+            self.source,
+            output or self.output,
+            model_path=None,
+            state_store=EditorStateStore(self.state_path),
+        )
+        self.sessions.append(session)
+        return session
+
+    def test_unsaved_drafts_and_page_are_restored(self) -> None:
+        session = self.open_session()
+        panels = [{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}]
+        session.update_page(0, panels)
+        session.set_page_index(1)
+        session.close()
+        self.sessions.remove(session)
+
+        restored = self.open_session()
+        payload = restored.session_payload()
+        self.assertEqual(1, payload["pendingState"]["resume"]["editedPages"])
+        self.assertEqual(1, payload["resumePageIndex"])
+        self.assertFalse(restored.get_page(0)["edited"])
+        self.assertEqual(self.original_page_one, restored.get_page(0)["panels"])
+
+        payload = restored.restore_saved_session()
+        self.assertIsNone(payload["pendingState"])
+        self.assertTrue(payload["dirty"])
+        self.assertTrue(restored.get_page(0)["edited"])
+        self.assertEqual(panels, restored.get_page(0)["panels"])
+
+    def test_unresolved_saved_session_survives_close(self) -> None:
+        session = self.open_session()
+        panels = [{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}]
+        session.update_page(0, panels)
+        session.close()
+        self.sessions.remove(session)
+
+        pending = self.open_session()
+        self.assertIsNotNone(pending.session_payload()["pendingState"]["resume"])
+        pending.close()
+        self.sessions.remove(pending)
+
+        reopened = self.open_session()
+        payload = reopened.session_payload()
+        self.assertEqual(1, payload["pendingState"]["resume"]["editedPages"])
+
+    def test_state_is_ignored_when_archive_changes(self) -> None:
+        session = self.open_session()
+        session.update_page(0, [{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}])
+        session.close()
+        self.sessions.remove(session)
+
+        future = time.time() + 30
+        os.utime(self.source, (future, future))
+        restored = self.open_session()
+        self.assertIsNone(restored.session_payload()["pendingState"])
+
+    def test_save_remembers_output_and_offers_it_from_original(self) -> None:
+        session = self.open_session()
+        panels = [{"x": 0.2, "y": 0.2, "w": 0.5, "h": 0.5}]
+        session.update_page(0, panels)
+        session.set_page_index(1)
+        session.save()
+        session.close()
+        self.sessions.remove(session)
+        self.assertTrue(self.output.is_file())
+
+        original = EditorSession(
+            self.source,
+            self.root / "fallback.cbz",
+            model_path=None,
+            state_store=EditorStateStore(self.state_path),
+        )
+        self.sessions.append(original)
+        payload = original.session_payload()
+        self.assertNotIn("resume", payload["pendingState"])
+        self.assertEqual(
+            str(self.output.resolve()),
+            payload["pendingState"]["savedElsewhere"]["path"],
+        )
+        self.assertEqual(1, payload["resumePageIndex"])
+
+        saved = EditorSession(
+            self.output,
+            self.root / "fallback.cbz",
+            model_path=None,
+            state_store=EditorStateStore(self.state_path),
+        )
+        self.sessions.append(saved)
+        saved_payload = saved.session_payload()
+        self.assertIsNone(saved_payload["pendingState"])
+        self.assertEqual(str(self.output.resolve()), saved_payload["output"])
+        self.assertEqual(1, saved_payload["resumePageIndex"])
+        self.assertEqual(panels, saved.get_page(0)["panels"])
+
+        saved.update_page(0, [{"x": 0.15, "y": 0.15, "w": 0.4, "h": 0.4}])
+        saved.save()
+        self.assertFalse((self.root / "comic.edited.edited.cbz").exists())
+        with zipfile.ZipFile(self.output) as archive:
+            document = json.loads(archive.read("cbxy/page-001.json"))
+        self.assertEqual(
+            [{"x": 0.15, "y": 0.15, "w": 0.4, "h": 0.4}], document["panels"]
+        )
+
+    def test_app_reopens_saved_output_without_double_suffix(self) -> None:
+        app = EditorApp(
+            self.source,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            app.require_session().update_page(
+                0, [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3}]
+            )
+            result = app.save()
+        finally:
+            app.close()
+        saved = Path(result["output"])
+        self.assertEqual("comic.edited.cbz", saved.name)
+        self.assertTrue(saved.is_file())
+
+        reopened = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = reopened.open_comic(str(saved))
+            self.assertIsNone(payload["pendingState"])
+            self.assertEqual(str(saved.resolve()), payload["output"])
+            self.assertFalse((self.root / "comic.edited.edited.cbz").exists())
+        finally:
+            reopened.close()
+
+        original = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = original.open_comic(str(self.source))
+            self.assertEqual(
+                str(saved.resolve()),
+                payload["pendingState"]["savedElsewhere"]["path"],
+            )
+        finally:
+            original.close()
+
+    def test_app_continue_with_original_clears_the_offer(self) -> None:
+        app = EditorApp(
+            self.source,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            app.require_session().update_page(
+                0, [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3}]
+            )
+            app.save()
+        finally:
+            app.close()
+
+        opened = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = opened.open_comic(str(self.source))
+            self.assertIn("savedElsewhere", payload["pendingState"])
+            payload = opened.continue_with_original()
+            self.assertIsNone(payload["pendingState"])
+        finally:
+            opened.close()
+
+        reopened = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = reopened.open_comic(str(self.source))
+            self.assertIsNone(payload["pendingState"])
+        finally:
+            reopened.close()
+
+    def test_app_restore_and_discard_saved_sessions(self) -> None:
+        app = EditorApp(
+            self.source,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        panels = [{"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.3}]
+        app.require_session().update_page(0, panels)
+        app.require_session().set_page_index(1)
+        app.close()
+
+        restored_app = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = restored_app.open_comic(str(self.source))
+            self.assertIsNotNone(payload["pendingState"]["resume"])
+            payload = restored_app.restore_saved_session()
+            self.assertIsNone(payload["pendingState"])
+            self.assertTrue(payload["dirty"])
+            self.assertEqual(
+                panels, restored_app.require_session().get_page(0)["panels"]
+            )
+        finally:
+            restored_app.close()
+
+        discard_app = EditorApp(
+            None,
+            None,
+            model_path=None,
+            editor_state_path=self.state_path,
+        )
+        try:
+            payload = discard_app.open_comic(str(self.source))
+            self.assertIsNotNone(payload["pendingState"]["resume"])
+            payload = discard_app.discard_saved_session()
+            self.assertIsNone(payload["pendingState"])
+            self.assertFalse(payload["dirty"])
+            self.assertIsNone(
+                EditorStateStore(self.state_path).get_entry(self.source)
+            )
+        finally:
+            discard_app.close()
 
 
 class EditorAppTest(unittest.TestCase):
@@ -992,6 +1260,7 @@ class HttpApiTest(unittest.TestCase):
             None,
             model_path=None,
             batch_state_path=self.root / "state/batch.json",
+            editor_state_path=self.root / "state/editor.json",
         )
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), EditorRequestHandler)
         self.server.daemon_threads = True
@@ -1069,6 +1338,73 @@ class HttpApiTest(unittest.TestCase):
         )
         self.assertEqual(200, status)
         self.assertTrue(export.is_file())
+
+    def test_saved_session_endpoints(self) -> None:
+        headers = {"X-Editor": "cbxy"}
+        status, payload = self.request(
+            "/api/open", "POST", {"path": str(self.comic)}, headers
+        )
+        self.assertEqual(200, status)
+        panels = [{"x": 0.2, "y": 0.2, "w": 0.5, "h": 0.5}]
+        status, _ = self.request(
+            "/api/page/0", "PUT", {"panels": panels}, headers
+        )
+        self.assertEqual(200, status)
+        status, payload = self.request(
+            "/api/session/view", "POST", {"pageIndex": 0}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(0, payload["pageIndex"])
+
+        status, payload = self.request(
+            "/api/open", "POST", {"path": str(self.comic)}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIn("resume", payload["pendingState"])
+
+        status, payload = self.request(
+            "/api/session/state/restore", "POST", {}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(payload["pendingState"])
+        self.assertTrue(payload["dirty"])
+        status, page = self.request("/api/page/0")
+        self.assertEqual(200, status)
+        self.assertEqual(panels, page["panels"])
+
+        status, payload = self.request(
+            "/api/open", "POST", {"path": str(self.comic)}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIn("resume", payload["pendingState"])
+        status, payload = self.request(
+            "/api/session/state/discard", "POST", {}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(payload["pendingState"])
+        self.assertFalse(payload["dirty"])
+
+        copy = self.root / "continue-export.cbz"
+        status, payload = self.request(
+            "/api/save", "POST", {"path": str(copy)}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(str(copy.resolve()), payload["output"])
+        status, payload = self.request(
+            "/api/open", "POST", {"path": str(self.comic)}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIn("savedElsewhere", payload["pendingState"])
+        status, payload = self.request(
+            "/api/session/state/continue", "POST", {}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(payload["pendingState"])
+        status, payload = self.request(
+            "/api/open", "POST", {"path": str(self.comic)}, headers
+        )
+        self.assertEqual(200, status)
+        self.assertIsNone(payload["pendingState"])
 
     def test_gray_profiles_endpoint(self) -> None:
         status, payload = self.request("/api/gray/profiles")

@@ -1620,6 +1620,31 @@ button:disabled {
   flex: none;
 }
 
+.resume-card {
+  width: min(540px, 100%);
+  height: auto;
+}
+
+.resume-body {
+  padding: 18px;
+}
+
+.resume-card .modal-foot-row {
+  justify-content: flex-end;
+}
+
+.resume-card .modal-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.resume-info {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
 /* ------------------------------------------------------------------ */
 /* Toast                                                              */
 /* ------------------------------------------------------------------ */

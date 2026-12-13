@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import io
 import json
 import math
@@ -119,6 +120,10 @@ MAX_PANELS = 1000
 IMAGE_CACHE_SIZE = 8
 COMIC_EXTENSIONS = {".cbz", ".cbr", ".zip", ".rar", ".pdf"}
 BROWSE_LIMIT = 3000
+EDITOR_STATE_VERSION = 1
+EDITOR_STATE_MAX_ENTRIES = 20
+EDITOR_STATE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+EDITOR_STATE_DETECT_INTERVAL = 10
 SAFE_BROWSER_FORMATS = {"jpeg", "jpg", "png", "webp", "gif", "avif"}
 FORMAT_MIME = {
     "jpeg": "image/jpeg",
@@ -338,6 +343,205 @@ def smb_url_parts(raw: str) -> tuple[str, str, list[str]]:
 
 
 # ---------------------------------------------------------------------------
+# Persistent editor state
+# ---------------------------------------------------------------------------
+
+_KEEP_STATE_VALUE = object()
+
+
+def _state_key(path: Path) -> str:
+    resolved = Path(path).expanduser().resolve(strict=False)
+    return os.path.normcase(str(resolved))
+
+
+class EditorStateStore:
+    """Persist unsaved editor drafts and the last page per comic."""
+
+    def __init__(self, path: Path | None):
+        self.path = Path(path).expanduser() if path is not None else None
+        self.lock = threading.RLock()
+        self._loaded = False
+        self._data: dict[str, Any] = {
+            "version": EDITOR_STATE_VERSION,
+            "sessions": {},
+        }
+
+    @property
+    def enabled(self) -> bool:
+        return self.path is not None
+
+    def _ensure_loaded(self) -> None:
+        with self.lock:
+            if self._loaded:
+                return
+            self._loaded = True
+            path = self.path
+            if path is None:
+                return
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            except OSError:
+                return
+            try:
+                data = json.loads(raw)
+            except (ValueError, TypeError):
+                return
+            if not isinstance(data, dict):
+                return
+            if data.get("version") != EDITOR_STATE_VERSION:
+                return
+            sessions = data.get("sessions")
+            if not isinstance(sessions, dict):
+                return
+            self._data["sessions"] = {
+                key: value
+                for key, value in sessions.items()
+                if isinstance(key, str) and isinstance(value, dict)
+            }
+
+    def _session_entry(self, path: Path) -> dict[str, Any] | None:
+        self._ensure_loaded()
+        entry = self._data["sessions"].get(_state_key(path))
+        return entry if isinstance(entry, dict) else None
+
+    def get_entry(
+        self,
+        path: Path,
+        *,
+        check_file: bool = False,
+        page_count: int | None = None,
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            entry = self._session_entry(path)
+            if entry is None:
+                return None
+            if check_file:
+                try:
+                    stat_result = Path(path).expanduser().stat()
+                except OSError:
+                    return None
+                if (
+                    entry.get("size") != stat_result.st_size
+                    or entry.get("mtimeNs") != stat_result.st_mtime_ns
+                ):
+                    return None
+                if page_count is not None:
+                    try:
+                        stored_pages = int(entry.get("pageCount", -1))
+                    except (TypeError, ValueError):
+                        return None
+                    if stored_pages != page_count:
+                        return None
+            return copy.deepcopy(entry)
+
+    def put_entry(self, path: Path, entry: dict[str, Any]) -> None:
+        if self.path is None:
+            return
+        with self.lock:
+            self._ensure_loaded()
+            self._data["sessions"][_state_key(path)] = copy.deepcopy(entry)
+            self._prune()
+            self._write()
+
+    def remove_entry(self, path: Path) -> None:
+        if self.path is None:
+            return
+        with self.lock:
+            self._ensure_loaded()
+            if self._data["sessions"].pop(_state_key(path), None) is not None:
+                self._write()
+
+    def record_output(
+        self,
+        source: Path,
+        output: Path,
+        *,
+        page_index: int,
+        page_count: int,
+    ) -> None:
+        """Remember where the latest save of ``source`` went."""
+        if self.path is None:
+            return
+        try:
+            stat_result = Path(source).expanduser().stat()
+        except OSError:
+            return
+        now = time.time()
+        entry = self.get_entry(source) or {}
+        entry.update(
+            {
+                "size": int(stat_result.st_size),
+                "mtimeNs": int(stat_result.st_mtime_ns),
+                "pageCount": int(page_count),
+                "pageIndex": max(0, int(page_index)),
+                "savedAt": now,
+                "drafts": {},
+                "output": str(Path(output).expanduser().resolve(strict=False)),
+                "inPlace": False,
+                "lastOutput": str(Path(output).expanduser().resolve(strict=False)),
+                "lastOutputAt": now,
+            }
+        )
+        self.put_entry(source, entry)
+
+    def clear_last_output(self, path: Path) -> None:
+        entry = self.get_entry(path)
+        if entry is None:
+            return
+        entry["lastOutput"] = None
+        entry["lastOutputAt"] = None
+        self.put_entry(path, entry)
+
+    def _prune(self) -> None:
+        sessions: dict[str, dict[str, Any]] = self._data["sessions"]
+        now = time.time()
+        for key, entry in list(sessions.items()):
+            try:
+                saved_at = float(entry.get("savedAt") or 0)
+            except (TypeError, ValueError):
+                saved_at = 0
+            has_drafts = bool(entry.get("drafts"))
+            if (
+                not has_drafts
+                and saved_at
+                and now - saved_at > EDITOR_STATE_MAX_AGE_SECONDS
+            ):
+                sessions.pop(key, None)
+        if len(sessions) <= EDITOR_STATE_MAX_ENTRIES:
+            return
+
+        def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, float]:
+            try:
+                saved_at = float(item[1].get("savedAt") or 0)
+            except (TypeError, ValueError):
+                saved_at = 0.0
+            return (1 if item[1].get("drafts") else 0, saved_at)
+
+        ordered = sorted(sessions.items(), key=sort_key, reverse=True)
+        self._data["sessions"] = dict(ordered[:EDITOR_STATE_MAX_ENTRIES])
+
+    def _write(self) -> None:
+        path = self.path
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_name(
+                f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            tmp_path.write_text(
+                json.dumps(self._data, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, path)
+        except OSError:
+            # Persisting editor state must never break the editor itself.
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Editor session
 # ---------------------------------------------------------------------------
 
@@ -355,15 +559,24 @@ class EditorSession:
         model_path: Path | None = None,
         threads: int = 4,
         max_dimension: int = 2560,
+        state_store: EditorStateStore | None = None,
+        restore_output: bool = True,
     ):
         self.source_path = source.expanduser().resolve()
         self.output_path = output.expanduser().resolve()
         self.origin_name = self.source_path.name
+        self.origin_path = self.source_path
         self.in_place = in_place
         self.rtl = rtl
         self.model_path = model_path
         self.threads = max(1, threads)
         self.max_dimension = max_dimension
+        self.state_store = state_store
+        self.page_index = 0
+        self.pending_drafts: dict[int, list[dict[str, float]]] = {}
+        self.saved_session: dict[str, Any] | None = None
+        self.saved_elsewhere: dict[str, Any] | None = None
+        self.has_saved_entry = False
 
         self.lock = threading.RLock()
         self.detect_lock = threading.Lock()
@@ -389,6 +602,166 @@ class EditorSession:
         self.pages: list[str] = []
         self.metadata_by_lower: dict[str, str] = {}
         self._open_archive()
+        self._load_saved_state(restore_output=restore_output)
+
+    # -- saved state -------------------------------------------------------
+
+    def _load_saved_state(self, *, restore_output: bool) -> None:
+        if self.state_store is None:
+            return
+        entry = self.state_store.get_entry(
+            self.source_path, check_file=True, page_count=len(self.pages)
+        )
+        if entry is None:
+            return
+        self.has_saved_entry = True
+
+        if restore_output:
+            raw_output = entry.get("output")
+            if isinstance(raw_output, str) and raw_output.strip():
+                target = Path(raw_output).expanduser().resolve(strict=False)
+                if target.suffix.lower() in {".cbz", ".zip"}:
+                    self.output_path = target
+                    if isinstance(entry.get("inPlace"), bool):
+                        self.in_place = bool(entry["inPlace"])
+                    else:
+                        self.in_place = target == self.source_path
+
+        try:
+            stored_page = int(entry.get("pageIndex", 0))
+        except (TypeError, ValueError):
+            stored_page = 0
+        if self.pages:
+            self.page_index = max(0, min(stored_page, len(self.pages) - 1))
+
+        drafts: dict[int, list[dict[str, float]]] = {}
+        raw_drafts = entry.get("drafts")
+        if isinstance(raw_drafts, dict):
+            for raw_index, raw_panels in raw_drafts.items():
+                try:
+                    index = int(raw_index)
+                except (TypeError, ValueError):
+                    continue
+                if not 0 <= index < len(self.pages):
+                    continue
+                try:
+                    drafts[index] = normalize_panels(raw_panels)
+                except EditorError:
+                    continue
+        if drafts:
+            self.pending_drafts = drafts
+            self.saved_session = {
+                "editedPages": len(drafts),
+                "pageIndex": self.page_index,
+                "savedAt": float(entry.get("savedAt") or 0),
+            }
+            return
+
+        raw_last = entry.get("lastOutput")
+        if isinstance(raw_last, str) and raw_last.strip():
+            last_path = Path(raw_last).expanduser().resolve(strict=False)
+            if last_path != self.source_path and last_path.is_file():
+                self.saved_elsewhere = {
+                    "path": str(last_path),
+                    "savedAt": float(entry.get("lastOutputAt") or 0),
+                }
+
+    def has_pending_state(self) -> bool:
+        with self.lock:
+            return bool(self.pending_drafts or self.saved_elsewhere)
+
+    def _pending_state_payload(self) -> dict[str, Any] | None:
+        with self.lock:
+            payload: dict[str, Any] = {}
+            if self.saved_session is not None:
+                payload["resume"] = dict(self.saved_session)
+            if self.saved_elsewhere is not None:
+                payload["savedElsewhere"] = dict(self.saved_elsewhere)
+            return payload or None
+
+    def _persist_state(
+        self,
+        *,
+        clear_last_output: bool = False,
+        last_output: Any = _KEEP_STATE_VALUE,
+    ) -> None:
+        if self.state_store is None:
+            return
+        with self.lock:
+            # Never overwrite a saved session that the user has not resolved yet.
+            if self.pending_drafts:
+                return
+            try:
+                stat_result = self.source_path.stat()
+            except OSError:
+                return
+            existing = self.state_store.get_entry(self.source_path) or {}
+            last = existing.get("lastOutput") if self.has_saved_entry else None
+            last_at = existing.get("lastOutputAt") if last else None
+            if clear_last_output:
+                last = None
+                last_at = None
+            elif last_output is not _KEEP_STATE_VALUE:
+                last = str(last_output) if last_output else None
+                last_at = time.time() if last else None
+            entry = {
+                "size": int(stat_result.st_size),
+                "mtimeNs": int(stat_result.st_mtime_ns),
+                "pageCount": len(self.pages),
+                "pageIndex": int(self.page_index),
+                "savedAt": time.time(),
+                "drafts": {
+                    str(index): [dict(panel) for panel in panels]
+                    for index, panels in sorted(self.drafts.items())
+                },
+                "output": str(self.output_path),
+                "inPlace": bool(self.in_place),
+                "lastOutput": last,
+                "lastOutputAt": last_at,
+            }
+            self.state_store.put_entry(self.source_path, entry)
+
+    def restore_saved_session(self) -> dict[str, Any]:
+        with self.lock:
+            if self.pending_drafts:
+                self.drafts = {
+                    index: [dict(panel) for panel in panels]
+                    for index, panels in self.pending_drafts.items()
+                }
+            self.pending_drafts.clear()
+            self.saved_session = None
+            self.saved_elsewhere = None
+            self._persist_state()
+        return self.session_payload()
+
+    def discard_saved_session(self) -> dict[str, Any]:
+        with self.lock:
+            if self.state_store is not None:
+                self.state_store.remove_entry(self.source_path)
+            self.pending_drafts.clear()
+            self.saved_session = None
+            self.saved_elsewhere = None
+            self.has_saved_entry = False
+            self.page_index = 0
+        return self.session_payload()
+
+    def dismiss_saved_elsewhere(self) -> dict[str, Any]:
+        with self.lock:
+            self.saved_elsewhere = None
+            if self.state_store is not None:
+                self.state_store.clear_last_output(self.source_path)
+            self._persist_state()
+        return self.session_payload()
+
+    def set_page_index(self, index: int) -> None:
+        with self.lock:
+            if not self.pages:
+                return
+            target = max(0, min(int(index), len(self.pages) - 1))
+            if target == self.page_index:
+                return
+            self.page_index = target
+            self._persist_state()
 
     # -- archive lifecycle -------------------------------------------------
 
@@ -427,9 +800,20 @@ class EditorSession:
         self.metadata_by_lower = metadata_by_lower
         self.page_cache.clear()
         self.image_cache.clear()
+        if self.pages:
+            self.page_index = max(0, min(self.page_index, len(self.pages) - 1))
+        else:
+            self.page_index = 0
+
+    def detach_state_persistence(self) -> None:
+        """Flush the state once and stop this session from writing it again."""
+        with self.lock:
+            self._persist_state()
+            self.state_store = None
 
     def close(self) -> None:
         self.cancel_detection()
+        self._persist_state()
         with self.lock:
             if self.archive is not None:
                 self.archive.close()
@@ -446,8 +830,15 @@ class EditorSession:
             if self.archive is not None:
                 self.archive.close()
                 self.archive = None
+            previous_source = self.source_path
             self.source_path = Path(path).expanduser().resolve()
+            self.origin_path = self.source_path
+            self.origin_name = self.source_path.name
             self.drafts.clear()
+            self.pending_drafts.clear()
+            self.saved_session = None
+            self.saved_elsewhere = None
+            self.has_saved_entry = False
             self.page_cache.clear()
             self.image_cache.clear()
             self.detection_state = "idle"
@@ -460,7 +851,17 @@ class EditorSession:
             self.detection_error = None
             self.detection_started_at = None
             self.detection_finished_at = None
+            if self.state_store is not None and previous_source != self.source_path:
+                self.state_store.remove_entry(previous_source)
             self._open_archive()
+            self._persist_state(clear_last_output=True)
+            if self.state_store is not None and previous_source != self.source_path:
+                self.state_store.record_output(
+                    previous_source,
+                    self.source_path,
+                    page_index=self.page_index,
+                    page_count=len(self.pages),
+                )
 
     def cancel_detection(self) -> None:
         self.detection_cancel.set()
@@ -578,6 +979,8 @@ class EditorSession:
                 "canDetect": can_detect,
                 "model": str(self.model_path) if can_detect else None,
                 "detection": self.detection_snapshot(),
+                "pendingState": self._pending_state_payload(),
+                "resumePageIndex": int(self.page_index),
             }
 
     def get_page(self, index: int, *, refresh: bool = False) -> dict[str, Any]:
@@ -606,14 +1009,18 @@ class EditorSession:
         with self.lock:
             self._require_page(index)
             self.drafts[index] = panels
-            return self.get_page(index)
+            page = self.get_page(index)
+            self._persist_state()
+            return page
 
     def reset_page(self, index: int) -> dict[str, Any]:
         with self.lock:
             self._require_page(index)
             self.drafts.pop(index, None)
             self.page_cache.pop(index, None)
-            return self.get_page(index, refresh=True)
+            page = self.get_page(index, refresh=True)
+            self._persist_state()
+            return page
 
     def _detector_instance(self) -> MangaPanelDetector:
         if not self.can_detect():
@@ -690,13 +1097,17 @@ class EditorSession:
                 },
             )
             self.drafts[index] = panels
-            return self.get_page(index)
+            page = self.get_page(index)
+            self._persist_state()
+            return page
 
     # -- automatic whole-file detection ------------------------------------
 
     def start_detection(self, *, force: bool = False) -> dict[str, Any]:
         """Process the pages that still have no CBXY metadata (or all if force)."""
         with self.lock:
+            if self.has_pending_state():
+                return self.detection_snapshot()
             if not self.can_detect():
                 if self.detection_state != "running":
                     self.detection_state = "unavailable"
@@ -712,7 +1123,11 @@ class EditorSession:
             targets = [
                 index
                 for index in range(len(self.pages))
-                if force or self._cache_path(index) not in self.metadata_by_lower
+                if force
+                or (
+                    index not in self.drafts
+                    and self._cache_path(index) not in self.metadata_by_lower
+                )
             ]
             self.detection_cancel.clear()
             self.detection_total = len(targets)
@@ -769,6 +1184,12 @@ class EditorSession:
                 finally:
                     with self.lock:
                         self.detection_finished += 1
+                        persist_now = (
+                            self.detection_finished % EDITOR_STATE_DETECT_INTERVAL
+                            == 0
+                        )
+                    if persist_now:
+                        self._persist_state()
         except Exception as exc:
             state = "failed"
             fatal_error = str(exc) or exc.__class__.__name__
@@ -778,6 +1199,7 @@ class EditorSession:
                 self.detection_state = state
                 self.detection_error = fatal_error
                 self.detection_finished_at = time.time()
+            self._persist_state()
 
     def detection_snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -893,9 +1315,24 @@ class EditorSession:
                 os.replace(tmp_path, self.output_path)
                 self.source_path = self.output_path
                 self.drafts.clear()
+                self.pending_drafts.clear()
+                self.saved_session = None
+                self.saved_elsewhere = None
+                self.has_saved_entry = True
                 self.page_cache.clear()
                 self.image_cache.clear()
                 self._open_archive()
+                self._persist_state(clear_last_output=True)
+                if (
+                    self.state_store is not None
+                    and self.origin_path != self.output_path
+                ):
+                    self.state_store.record_output(
+                        self.origin_path,
+                        self.output_path,
+                        page_index=self.page_index,
+                        page_count=len(self.pages),
+                    )
                 return {
                     "ok": True,
                     "changed": True,
@@ -938,6 +1375,24 @@ def batch_output_path(
 
 
 BATCH_STATE_VERSION = 1
+
+
+def default_editor_state_path() -> Path:
+    """Return the user state file used to resume unsaved editor sessions."""
+    override = os.environ.get("CBX2_EDITOR_STATE")
+    if override:
+        return Path(override).expanduser()
+    if os.name == "nt":
+        raw_base = os.environ.get("LOCALAPPDATA")
+        base = Path(raw_base) if raw_base else Path.home() / "AppData" / "Local"
+    else:
+        raw_base = os.environ.get("XDG_STATE_HOME")
+        base = (
+            Path(raw_base).expanduser()
+            if raw_base
+            else Path.home() / ".local" / "state"
+        )
+    return base / "cbx2-tool" / "editor-state.json"
 
 
 def default_batch_state_path() -> Path:
@@ -1526,10 +1981,13 @@ class EditorApp:
         upscale_model_dir: Path | None = None,
         batch_state_path: Path | None = None,
         gray_profiles_path: Path | None = None,
+        editor_state_path: Path | None = None,
+        output_explicit: bool = False,
     ):
         self.lock = threading.RLock()
         self.batch_lock = threading.RLock()
         self.batch_job: BatchJob | None = None
+        self.editor_state = EditorStateStore(editor_state_path)
         self.batch_state_path = (
             Path(batch_state_path).expanduser()
             if batch_state_path is not None
@@ -1561,9 +2019,12 @@ class EditorApp:
                 model_path=model_path,
                 threads=self.threads,
                 max_dimension=self.max_dimension,
+                state_store=self.editor_state,
+                restore_output=not output_explicit,
             )
             self.browse_root = self.session.source_path.parent
-            self.session.start_detection()
+            if not self.session.has_pending_state():
+                self.session.start_detection()
         self._restore_batch_state()
 
     def _restore_batch_state(self) -> None:
@@ -1702,12 +2163,40 @@ class EditorApp:
             "canDetect": can_detect,
             "model": str(self.model_path) if can_detect else None,
             "detection": None,
+            "pendingState": None,
+            "resumePageIndex": 0,
             "browseRoot": browse_root,
             "version": __version__,
         }
 
     def can_detect(self) -> bool:
         return bool(self.model_path and Path(self.model_path).is_file())
+
+    # -- saved editor session ----------------------------------------------
+
+    def restore_saved_session(self) -> dict[str, Any]:
+        session = self.require_session()
+        session.restore_saved_session()
+        if not session.has_pending_state():
+            session.start_detection()
+        return self.session_payload()
+
+    def discard_saved_session(self) -> dict[str, Any]:
+        session = self.require_session()
+        session.discard_saved_session()
+        session.start_detection()
+        return self.session_payload()
+
+    def continue_with_original(self) -> dict[str, Any]:
+        session = self.require_session()
+        session.dismiss_saved_elsewhere()
+        session.start_detection()
+        return self.session_payload()
+
+    def set_page_index(self, index: int) -> dict[str, Any]:
+        session = self.require_session()
+        session.set_page_index(index)
+        return {"ok": True, "pageIndex": int(session.page_index)}
 
     # -- automatic detection status ---------------------------------------
 
@@ -1888,6 +2377,8 @@ class EditorApp:
             model_path=self.model_path,
             threads=self.threads,
             max_dimension=self.max_dimension,
+            state_store=self.editor_state,
+            restore_output=output is None,
         )
 
         with self.lock:
@@ -1897,12 +2388,15 @@ class EditorApp:
             self.browse_root = path.parent
         if previous is not None:
             previous.cancel_detection()
+            # Flush the previous drafts and stop it from overwriting the new state.
+            previous.detach_state_persistence()
             # Give any in-flight request a moment to finish reading the old archive.
             timer = threading.Timer(1.0, previous.close)
             timer.daemon = True
             timer.start()
 
-        new_session.start_detection()
+        if not new_session.has_pending_state():
+            new_session.start_detection()
         payload = new_session.session_payload()
         payload["browseRoot"] = str(path.parent)
         return payload
@@ -2678,6 +3172,33 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/session/state/restore":
+                self._read_json()
+                self._json(HTTPStatus.OK, self.app.restore_saved_session())
+                return
+
+            if path == "/api/session/state/discard":
+                self._read_json()
+                self._json(HTTPStatus.OK, self.app.discard_saved_session())
+                return
+
+            if path == "/api/session/state/continue":
+                self._read_json()
+                self._json(HTTPStatus.OK, self.app.continue_with_original())
+                return
+
+            if path == "/api/session/view":
+                payload = self._read_json()
+                if not isinstance(payload, dict):
+                    raise EditorError("La petición debe ser un objeto JSON.")
+                page_index = payload.get("pageIndex")
+                if isinstance(page_index, bool) or not isinstance(page_index, int):
+                    raise EditorError("El índice de página no es válido.")
+                self._json(
+                    HTTPStatus.OK, self.app.set_page_index(page_index)
+                )
+                return
+
             if path == "/api/batch/start":
                 payload = self._read_json()
                 if not isinstance(payload, dict):
@@ -3038,6 +3559,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             upscale_model_dir=args.upscale_model_dir,
             batch_state_path=default_batch_state_path(),
             gray_profiles_path=args.gray_profiles or default_profiles_path(),
+            editor_state_path=default_editor_state_path(),
+            output_explicit=bool(args.output is not None or args.in_place),
         )
     except Exception as exc:
         label = str(comic) if comic is not None else "el editor"
