@@ -59,6 +59,36 @@ git tag -a v0.1.0 -m "cbx2.0-tool 0.1.0"
 git push origin master --tags
 ```
 
+## Docker (editor web)
+
+```bash
+# Construir
+docker build -t cbx2-tool .
+
+# Levantar el editor (http://localhost:8765)
+mkdir -p comics
+docker run --rm -p 127.0.0.1:8765:8765 -v "$PWD/comics:/data" cbx2-tool
+```
+
+Con `docker compose` (persiste estado/perfiles/modelos de reescalado):
+
+```bash
+mkdir -p comics
+docker compose up --build
+```
+
+La CLI también está disponible en la imagen:
+
+```bash
+docker run --rm -v "$PWD/comics:/data" --entrypoint cbx2.0-tool cbx2-tool comic.cbz
+```
+
+Notas:
+- El editor no tiene autenticación; no lo expongas públicamente (por defecto se publica en `localhost` con compose).
+- Los cómics se leen/escriben en el volumen montado en `/data` (`./comics` en los ejemplos).
+- Reescalado IA (GPU/Vulkan): la imagen incluye runtime Vulkan. Intel/AMD: `docker run --rm -p 127.0.0.1:8765:8765 --device /dev/dri:/dev/dri -v "$PWD/comics:/data" cbx2-tool` (o descomenta `devices` en `docker-compose.yml`; si hay error de permisos, añade `--group-add video --group-add render`). NVIDIA: requiere `nvidia-container-toolkit` y `--gpus all` (o el bloque `deploy` de compose). Sin GPU, el resto de funciones (detección, edición, B&N, conversión) funciona igual.
+- El modelo de reescalado no se incluye; el editor puede descargarlo bajo demanda (volumen `cbx2_upscale` en compose).
+
 ## Requisitos
 
 - Python 3.10+

@@ -1,0 +1,44 @@
+services:
+  editor:
+    build:
+      context: .
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: cbx2-tool:local
+    container_name: cbx2-editor
+    ports:
+      # Solo localhost por seguridad (el editor no tiene autenticación)
+      - "127.0.0.1:${CBX2_PORT:-8765}:8765"
+    volumes:
+      # Comics de trabajo (lee/escribe aquí)
+      - ${CBX2_COMICS_DIR:-./comics}:/data
+      # Estado persistente (lote, perfiles e-ink, modelos de reescalado)
+      - cbx2_state:/home/cbx2/.local/state/cbx2-tool
+      - cbx2_config:/home/cbx2/.config/cbx2-tool
+      - cbx2_upscale:/home/cbx2/.local/opt/upscale-tools
+    # GPU (reescalado IA). Intel/AMD: descomenta el bloque 'devices'.
+    # NVIDIA: descomenta el bloque 'deploy' y usa el runtime nvidia
+    # (requiere nvidia-container-toolkit en el host).
+    #devices:
+    #  - /dev/dri:/dev/dri
+    #deploy:
+    #  resources:
+    #    reservations:
+    #      devices:
+    #        - driver: nvidia
+    #          count: 1
+    #          capabilities: [gpu, compute, utility]
+    environment:
+      # Opcional: fuerza hilos de TFLite para la detección
+      # - CBX2_THREADS=4
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,utility,graphics}
+    restart: unless-stopped
+    # Seguridad: el editor no tiene autenticación; no lo expongas públicamente.
+    # Por defecto solo escucha en localhost del host vía el mapeo de puertos.
+
+volumes:
+  cbx2_state:
+  cbx2_config:
+  cbx2_upscale:
